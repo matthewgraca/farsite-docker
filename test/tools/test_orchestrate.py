@@ -518,3 +518,69 @@ def test_native_spawn_env_adds_repo_data_dirs(monkeypatch):
     runner.run_cmd("fire", [str(o.REPO_ROOT / "tools" / "calfire_ignition.py")])
     assert captured["env"] is None      # python children inherit the clean env
 
+
+
+# ---------------------------------------------------------------------------
+# [fire] source = "realdata" (v5 product ignition)
+# ---------------------------------------------------------------------------
+def realdata_sections(tmp_path):
+    return {
+        "fire": {"enable": True, "source": "realdata", "name": "Palisades",
+                 "year": 2025},
+        "realdata": {"root": str(tmp_path / "v5"), "start_step": 13},
+    }
+
+
+def test_realdata_config_is_accepted_and_fills_defaults(tmp_path):
+    from orchestrate import load_config
+    cfg = load_config(write_config(tmp_path, "rd.toml",
+                                   realdata_sections(tmp_path)))
+    assert cfg["fire"]["source"] == "realdata"
+    assert cfg["realdata"]["start_step"] == 13
+    assert cfg["realdata"]["hours"] is None
+    assert cfg["fire"]["origin_tolerance_m"] == 100.0   # schema defaults still fill
+
+
+@pytest.mark.parametrize("override,needle", [
+    ({"realdata": {"root": None}}, "requires [realdata] root"),
+    ({"realdata": {"start_step": None}}, "requires [realdata] start_step"),
+    ({"realdata": {"hours": 6}}, "multiple of 12"),
+    ({"fire": {"source": "calfire"}}, "[realdata] is only valid"),
+    ({"fire": {"source": "wfigs"}}, "must be 'calfire' or 'realdata'"),
+])
+def test_realdata_config_errors(tmp_path, capsys, override, needle):
+    sections = realdata_sections(tmp_path)
+    for sec, vals in override.items():
+        sections[sec] = {**sections.get(sec, {}), **vals}
+    cfg = write_config(tmp_path, "bad.toml", sections)
+    with pytest.raises(SystemExit) as exc:
+        main(["--config", str(cfg)])
+    assert exc.value.code == 2
+    assert needle in capsys.readouterr().err
+
+
+def test_realdata_dry_run_plans_polygon_ignition(monkeypatch, tmp_path):
+    """The fire stage dispatches to realdata_ignition.py with the configured
+    frame/lead; --dry-run executes nothing."""
+    import orchestrate as o
+
+    run_root = build_scratch_run(tmp_path)
+    sections = offline_config(tmp_path, run_root=run_root)
+    sections["fire"] = {"enable": True, "source": "realdata",
+                        "name": "Palisades", "year": 2025}
+    sections["realdata"] = {"root": str(tmp_path / "v5"), "start_step": 13,
+                            "hours": 144}
+    cfg = write_config(tmp_path, "rd-dry.toml", sections)
+
+    def no_spawn(*a, **k):
+        raise AssertionError("subprocess ran during --dry-run")
+    monkeypatch.setattr(o.subprocess, "run", no_spawn)
+
+    rc, out = run_main(["--config", str(cfg), "--dry-run"])
+    assert rc == 0
+    argv_line = next(line for line in out.splitlines()
+                     if "realdata_ignition.py" in line)
+    assert "--start-step 13" in argv_line
+    assert "--hours 144" in argv_line
+    assert "--row-timezone America/Los_Angeles" in argv_line
+    assert not (tmp_path / "out").exists()

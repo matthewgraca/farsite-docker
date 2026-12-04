@@ -326,9 +326,11 @@ def _rings_from_geojson(geom):
     return rings
 
 
-def write_polygon_shp(out_dir, geom, attrs, crs):
-    """reference_perimeter.* - the real final fire footprint (single multipart
-    polygon record). Vertices are (lon, lat) in 4326, reprojected otherwise.
+def write_polygon_shp(out_dir, geom, attrs, crs, *, base="reference_perimeter"):
+    """<base>.* - one multipart polygon record (default reference_perimeter: the
+    real final fire footprint; realdata_ignition also writes the polygon
+    ignition seed as base="ignition"). Vertices are (lon, lat) in 4326,
+    reprojected otherwise.
 
     Dying here (rather than writing a corrupt .shp) is what makes a poisoned
     reference perimeter impossible: a non-finite vertex is attributed to its
@@ -336,12 +338,12 @@ def write_polygon_shp(out_dir, geom, attrs, crs):
     failure can't masquerade as 'corrupt reference perimeter'."""
     rings = _rings_from_geojson(geom)
     if not rings or any(len(r) < 3 for r in rings):
-        die("CAL FIRE returned a degenerate polygon")
+        die("degenerate polygon: a ring with fewer than 3 vertices")
     for ri, ring in enumerate(rings):
         for j, (x, y) in enumerate(ring):
             if not (math.isfinite(x) and math.isfinite(y)):
-                die(f"CAL FIRE returned a non-finite vertex ring {ri} pt {j} "
-                    f"({x!r}, {y!r}) - corrupt fixture geometry")
+                die(f"non-finite vertex ring {ri} pt {j} "
+                    f"({x!r}, {y!r}) - corrupt source geometry")
     t = _reproject(crs)
     if t is not None:
         proj = []
@@ -362,8 +364,7 @@ def write_polygon_shp(out_dir, geom, attrs, crs):
                 out.append((px, py))
             proj.append(out)
         rings = proj
-    _write_shapefile(out_dir, "reference_perimeter", shapefile.POLYGON,
-                     rings, attrs, crs)
+    _write_shapefile(out_dir, base, shapefile.POLYGON, rings, attrs, crs)
 
 
 def write_fire_json(out_dir, rec, ignition, crs):

@@ -76,7 +76,8 @@ _IGNITION_MAX_NUDGE_M = 5000.0               # refuse to teleport the seed farth
 _NB_FUEL_MODELS = {0} | set(range(91, 100))  # Scott & Burgan NB1-NB9 + model 0
 
 _DEFAULTS = {
-    "fire": {"enable": True, "name": None, "year": None, "index": None,
+    "fire": {"enable": True, "source": "calfire", "name": None, "year": None,
+             "index": None,
              "inc": None, "lat": None, "lon": None, "crs": None, "fire_json": None,
              "origin_tolerance_m": 100.0},
     "landscape": {"enable": True, "lcp": None, "bbox": None, "mapzone": None,
@@ -97,14 +98,16 @@ _DEFAULTS = {
                 "acceleration_on": 1, "fill_barriers": 0,
                 "foliar_moisture_content": 100.0,
                 "crown_fire_method": "ScottReinhardt", "fuel_moistures": {}},
+    "realdata": {"root": None, "fire_id": None, "start_step": None,
+                 "hours": None},
     "output": {"run_dir": None},
 }
 
 TOP_LEVEL = ("fire", "landscape", "simulation", "windninja", "weather",
-             "farsite", "output")
+             "farsite", "realdata", "output")
 _SECTION_KEYS = {
-    "fire": ("enable", "name", "year", "index", "inc", "lat", "lon", "crs",
-             "fire_json", "origin_tolerance_m"),
+    "fire": ("enable", "source", "name", "year", "index", "inc", "lat", "lon",
+             "crs", "fire_json", "origin_tolerance_m"),
     "landscape": ("enable", "lcp", "bbox", "mapzone", "email", "version",
                   "fuel_model", "resolution", "dem_out",
                   "bbox_from", "bbox_margin_m"),
@@ -116,6 +119,7 @@ _SECTION_KEYS = {
                 "spot_grid_resolution", "spot_probability", "spot_ignition_delay",
                 "minimum_spot_distance", "acceleration_on", "fill_barriers",
                 "foliar_moisture_content", "crown_fire_method", "fuel_moistures"),
+    "realdata": ("root", "fire_id", "start_step", "hours"),
     "output": ("run_dir",),
 }
 
@@ -297,6 +301,25 @@ def load_config(path):
     if otol is not None and not (isinstance(otol, (int, float)) and otol >= 0):
         die(f"[fire] origin_tolerance_m must be a non-negative meter value, "
             f"got {otol!r}")
+    source = fire_.get("source", "calfire")
+    if source not in ("calfire", "realdata"):
+        die(f"[fire] source must be 'calfire' or 'realdata', got {source!r}")
+    rd = data.get("realdata", {})
+    if source == "calfire" and any(v is not None for v in rd.values()):
+        die("[realdata] is only valid with [fire] source = 'realdata'")
+    if source == "realdata" and fire_.get("enable", True):
+        if rd.get("root") is None:
+            die("[fire] source = 'realdata' requires [realdata] root "
+                "(the v5 product directory)")
+        step = rd.get("start_step")
+        if not (isinstance(step, int) and not isinstance(step, bool) and step >= 0):
+            die("[fire] source = 'realdata' requires [realdata] start_step = "
+                f"<int >= 0>, got {step!r}")
+        hours = rd.get("hours")
+        if hours is not None and not (
+                isinstance(hours, int) and not isinstance(hours, bool)
+                and hours > 0 and hours % 12 == 0):
+            die(f"[realdata] hours must be a positive multiple of 12, got {hours!r}")
     # fill schema defaults (validated above, so only known keys remain)
     for sec, defaults in _DEFAULTS.items():
         data.setdefault(sec, {})
@@ -617,6 +640,63 @@ def ensure_ignition_burnable(lcp, ign_shp, fire_json, *,
         return rec
 
 
+def ensure_polygon_ignition_burnable(lcp, ign_shp, fire_json, *, dry=False):
+    """Pre-flight for a POLYGON ignition seed: does it cover burnable LCP?
+
+    realdata_ignition writes the observed start frame as a polygon (FARSITE
+    ignites every cell it covers). Unlike the point seed there is nothing to
+    nudge - the polygon IS the observed state - so this only counts the LCP
+    band-4 cells it rasterizes onto and dies when none of them can burn
+    (fuel model 0 / 91-99 / nodata): such a run would grow nothing.
+    `dry` is accepted for call-site symmetry; nothing is ever written here.
+    Returns {"cells", "burnable_cells", "burnable"}.
+    """
+    import numpy as np
+    import rasterio.features
+    from pyproj import CRS, Transformer
+    from shapely import transform as shp_transform
+    from shapely.geometry import mapping
+
+    ign_shp = respath(ign_shp)
+    geom = _rings_union(ign_shp)
+    if geom is None or geom.is_empty:
+        die(f"cannot read a polygon from the ignition shapefile {ign_shp}")
+
+    prj = ign_shp.with_suffix(".prj")
+    shp_crs = None
+    if prj.is_file():
+        try:
+            shp_crs = CRS.from_wkt(prj.read_text(encoding="utf-8-sig"))
+        except Exception:  # noqa: BLE001 - a broken .prj means "unknown CRS"
+            shp_crs = None
+
+    with _open_lcp(lcp) as ds:
+        tr = Transformer.from_crs(shp_crs or ds.crs, ds.crs, always_xy=True)
+        if shp_crs is not None:
+            geom = shp_transform(geom, lambda xy: np.column_stack(
+                tr.transform(xy[:, 0], xy[:, 1])))
+        mask = rasterio.features.rasterize(
+            [(mapping(geom), 1)], out_shape=(ds.height, ds.width),
+            transform=ds.transform, fill=0, dtype="uint8")
+        fuel = ds.read(4)
+        nod = ds.nodata
+
+    cells = int(mask.sum())
+    nonburn = np.isin(fuel, list(_NB_FUEL_MODELS))
+    if nod is not None:
+        nonburn |= fuel == nod
+    burnable_cells = int(((mask == 1) & ~nonburn).sum())
+    rec = {"cells": cells, "burnable_cells": burnable_cells,
+           "burnable": burnable_cells > 0}
+    if not rec["burnable"]:
+        where = (f"the polygon covers {cells} LCP cell(s), none burnable "
+                 f"(fuel model 0 / NB1-9 / nodata)")
+        die(f"polygon ignition {ign_shp} cannot start a fire: {where}; "
+            f"check [realdata] start_step against the LCP, or use a landscape "
+            f"that covers the observed frame")
+    return rec
+
+
 def _rings_union(shp_path):
     """Reference perimeter as a shapely (Multi)Polygon.
 
@@ -837,7 +917,9 @@ class Runner:
             year = fire["year"] or die("fire.enable=true requires [fire] year "
                                        "(pins the run dir and calfire's "
                                        "disambiguation)")
-            run_dir = REPO_ROOT / f"FireBehaviorModels/SampleData/{year}_{slugify(name)}"
+            run_dir = REPO_ROOT / (
+                f"FireBehaviorModels/SampleData/{year}_{slugify(name)}"
+                f"{'-realdata' if fire['source'] == 'realdata' else ''}")
         else:
             fj = fire["fire_json"] or die("fire.enable=false requires [fire] fire_json")
             run_dir = respath(fj).parent
@@ -925,19 +1007,15 @@ class Runner:
 
     # ----------------------------------------------------------- stage 4 ----
     def stage_fire(self):
-        """Ignition shapefile seed + fire.json; then read fire.json fields."""
+        """Ignition shapefile seed + fire.json; then read fire.json fields.
+
+        [fire] source picks the producer: "calfire" (FRAP+WFIGS point seed) or
+        "realdata" (v5 product frame -> polygon ignition); both write the same
+        ignition.shp / reference_perimeter.shp / fire.json contract.
+        """
         fire = self.cfg["fire"]
         name = "fire"
         if fire["enable"]:
-            argv = [sys.executable, str(TOOL_DIR / "calfire_ignition.py"),
-                    "--fire-name", str(fire["name"]),
-                    "--year", str(fire["year"])]
-            if fire.get("index") is not None:
-                argv += ["--index", str(fire["index"])]
-            if fire.get("inc"):
-                argv += ["--inc", str(fire["inc"])]
-            if fire.get("lat") is not None and fire.get("lon") is not None:
-                argv += ["--lat", f"{fire['lat']:.6f}", "--lon", f"{fire['lon']:.6f}"]
             if self.cfg["fire"].get("crs"):
                 crs = str(self.cfg["fire"]["crs"])
             elif self.lcp and Path(self.lcp).is_file():
@@ -946,6 +1024,35 @@ class Runner:
                 # auto-bbox (bbox_from): the LFPS landscape about to be
                 # ingested is EPSG:5070 but does not exist yet on this pass.
                 crs = _LFPS_CRS
+            if fire["source"] == "realdata":
+                rd = self.cfg["realdata"]
+                argv = [sys.executable, str(TOOL_DIR / "realdata_ignition.py"),
+                        "--real-data", str(respath(rd["root"])),
+                        "--fire-name", str(fire["name"]),
+                        "--year", str(fire["year"]),
+                        "--start-step", str(int(rd["start_step"]))]
+                if rd.get("fire_id"):
+                    argv += ["--fire-id", str(rd["fire_id"])]
+                if fire.get("inc"):
+                    argv += ["--inc", str(fire["inc"])]
+                if rd.get("hours") is not None:
+                    argv += ["--hours", str(int(rd["hours"]))]
+                if self.cfg["simulation"].get("row_timezone"):
+                    argv += ["--row-timezone",
+                             str(self.cfg["simulation"]["row_timezone"])]
+                if fire.get("lat") is not None and fire.get("lon") is not None:
+                    argv += ["--lat", f"{fire['lat']:.6f}",
+                             "--lon", f"{fire['lon']:.6f}"]
+            else:
+                argv = [sys.executable, str(TOOL_DIR / "calfire_ignition.py"),
+                        "--fire-name", str(fire["name"]),
+                        "--year", str(fire["year"])]
+                if fire.get("index") is not None:
+                    argv += ["--index", str(fire["index"])]
+                if fire.get("inc"):
+                    argv += ["--inc", str(fire["inc"])]
+                if fire.get("lat") is not None and fire.get("lon") is not None:
+                    argv += ["--lat", f"{fire['lat']:.6f}", "--lon", f"{fire['lon']:.6f}"]
             argv += ["--crs", crs, "--out-dir", str(self.run_dir)]
             self.run_cmd(name, argv)
             fire_json = self.run_dir / "fire.json"
@@ -1310,6 +1417,10 @@ class Runner:
         then report no growth. Nudge to the nearest burnable cell (notified +
         recorded in fire.json). The weather/elevation anchor stays at the
         original WFIGS coordinate.
+
+        The seed's shape type picks the fuel check: a POINT seed may be nudged
+        to the nearest burnable cell, a POLYGON seed (realdata_ignition's
+        observed start frame) is only counted and never moved.
         """
         self.stage("farsite-ignition")
         lcp = Path(self.lcp) if self.lcp else None
@@ -1358,12 +1469,27 @@ class Runner:
                     f"[fire] lat/lon from a field-verified origin, or raise the "
                     f"tolerance.\n"
                     f"See the seed-vs-perimeter map: {png.resolve()}")
+        import shapefile
         try:
-            rec = ensure_ignition_burnable(lcp, ign, fire_json, dry=self.dry)
+            shape_type = shapefile.Reader(str(ign)).shapeType
+        except Exception as e:  # noqa: BLE001 - unreadable .shp can't be checked
+            print(f"ignition burnability preflight skipped: {e}")
+            return
+        polygon = shape_type in (shapefile.POLYGON, shapefile.POLYGONZ)
+        try:
+            if polygon:
+                rec = ensure_polygon_ignition_burnable(lcp, ign, fire_json,
+                                                       dry=self.dry)
+            else:
+                rec = ensure_ignition_burnable(lcp, ign, fire_json, dry=self.dry)
         except SystemExit:
             raise
         except Exception as e:  # noqa: BLE001 - a failed preflight shouldn't stop the run
             print(f"ignition burnability preflight skipped: {e}")
+            return
+        if polygon:
+            print(f"polygon ignition: {rec['burnable_cells']} burnable LCP cells "
+                  f"of {rec['cells']}; geometry unchanged")
             return
         if rec["burnable"]:
             print(f"ignition seed cell burnable (fuel {rec['seed_fuel']}); no adjustment")

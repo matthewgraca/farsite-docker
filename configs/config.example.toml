@@ -17,6 +17,8 @@
 
 [fire]
 enable = true                 # false => reuse [fire] fire_json, nothing runs
+# source = "calfire"          # calfire | realdata (realdata => [realdata] section,
+#                             #   polygon ignition from a v5 product frame)
 name = "Palisades"            # CAL FIRE name (case-insensitive), REQUIRED when enabled
 year = 2025                   # fire YEAR_ filter; REQUIRED (pins the run dir)
 # index = 0                   # optional 0-based disambiguation for repeated names

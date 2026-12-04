@@ -17,7 +17,7 @@ python tools/orchestrate.py --config config.example.toml --dry-run  # plan only
   starting point — copy it and adapt. Windows specifics: `WINDOWS.md`.
 - Companion guides: `WindNinja-CLI.md` (WindNinja option vocabulary, §options),
   `FARSITE-CLI.md` (what the inputs file/command file mean), `tools/README.md`
-  (the six underlying scripts).
+  (the seven underlying scripts).
 
 ---
 
@@ -47,7 +47,8 @@ python tools/orchestrate.py --config config.example.toml --dry-run  # plan only
 | Section | What it configures |
 |---|---|
 | `[output]` | run directory for all artifacts (optional override) |
-| `[fire]` | CAL FIRE fire resolution → ignition seed + `fire.json` |
+| `[fire]` | ignition resolution (`source = "calfire"` or `"realdata"`) → ignition + reference-perimeter shapefiles + `fire.json` |
+| `[realdata]` | v5 product selection (frame + lead) when `[fire] source = "realdata"` |
 | `[landscape]` | LANDFIRE landscape ingestion (or reuse path) |
 | `[simulation]` | UTC burn window, time zone, fuel-conditioning lead, burn periods |
 | `[windninja]` | WindNinja CLI cfg + run (or reuse existing wind grids) |
@@ -60,7 +61,7 @@ python tools/orchestrate.py --config config.example.toml --dry-run  # plan only
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `run_dir` | path | `FireBehaviorModels/SampleData/<year>_<slug>` when `fire.enable=true`, else the `fire_json` parent | root output directory for **all** generated artifacts (ignition, windroot, `.wxs`, inputs/command files, `farsite-out`) |
+| `run_dir` | path | `FireBehaviorModels/SampleData/<year>_<slug>` (`…-realdata` when `[fire] source="realdata"`) when `fire.enable=true`, else the `fire_json` parent | root output directory for **all** generated artifacts (ignition, windroot, `.wxs`, inputs/command files, `farsite-out`) |
 
 Slug = fire name lowercased with spaces → `-` (e.g. `Palisades` → `palisades`).
 
@@ -68,36 +69,55 @@ Slug = fire name lowercased with spaces → `-` (e.g. `Palisades` → `palisades
 
 ## 3. `[fire]` — ignition resolution
 
-Resolves a historical California fire via `calfire_ignition.py` (CAL FIRE FRAP +
-NIFC/WFIGS IRWIN lookup) and writes the ignition seed + real reference
-footprint + `fire.json`.
+Produces the ignition seed + real reference footprint + `fire.json` from one
+of two sources, selected by `source`:
+
+- `"calfire"` (default) — `calfire_ignition.py`: CAL FIRE FRAP perimeter +
+  NIFC/WFIGS IRWIN point of origin (network). The ignition is a **POINT**.
+- `"realdata"` — `realdata_ignition.py`: one frame of the v5 real-data product
+  (`[realdata]`, §3.1). The ignition is a **POLYGON** of the observed burned
+  cells.
 
 | Key | Type | Default | Meaning / constraint |
 |---|---|---|---|
 | `enable` | bool | `true` | `false` ⇒ reuse `fire_json` (and its dir's `ignition.shp`), nothing runs |
-| `name` | str | — | CAL FIRE fire name, case-insensitive. **Required** when `enable=true` |
-| `year` | int | — | FRAP `YEAR_` filter; pins the default run dir. **Required** when enabled |
+| `source` | str | `"calfire"` | `"calfire"` or `"realdata"`; `"realdata"` requires the `[realdata]` section and ignores `index` |
+| `name` | str | — | fire name, case-insensitive. **Required** when `enable=true` |
+| `year` | int | — | year filter (FRAP `YEAR_` / v5 `fire_id` year); pins the default run dir. **Required** when enabled |
 | `index` | int | — | 0-based pick when `name` matches >1 record in a year |
 | `inc` | str | — | FRAP incident number (`"UNIT INC"` or `INC`) — the robust way to pick when `name`+`year` repeats; falls back to `index` if still ambiguous |
-| `lat`, `lon` | float | — (IRWIN lookup) | manual WGS84 ignition; **give both** to skip the WFIGS lookup (pre-IRWIN fires) |
+| `lat`, `lon` | float | — (IRWIN lookup) | manual WGS84 ignition; **give both** to skip the WFIGS lookup (pre-IRWIN fires). With `source="realdata"` they override only `fire.json`'s anchor (weather/elevation), never the polygon |
 | `origin_tolerance_m` | num | `100` | how far outside the CAL FIRE reference perimeter the WFIGS origin may sit before the ignition preflight aborts (see below) |
 | `crs` | str | LCP CRS | output CRS for both shapefiles (any pyproj string, e.g. `EPSG:32611`); default = the LCP's CRS so the seed matches FARSITE's landscape |
 | `fire_json` | path | `<run_dir>/fire.json` | output; **required input** when `enable=false` |
 
 `fire.json` fields (name/year/alarm/cont/lat/lon) then drive the window, time
-zone, and HRRR anchor. The script prints a ready-to-run `hrrr_to_wxs.py`
-command for reference.
+zone, and HRRR anchor. The CAL FIRE script prints a ready-to-run
+`hrrr_to_wxs.py` command for reference.
 
-**Ignition burnability preflight** (runs between fire and window): the WFIGS
-seed's LCP fuel cell is checked on band 4. If it is non-burnable — fuel model
-`0`, `91–99` (Scott & Burgan NB1–9), or nodata — FARSITE would grow nothing, so
-the seed is **nudged to the nearest burnable cell** (ring search, refusal beyond
-5 km), the moved `ignition.shp` is rewritten (the file FARSITE's command file
-points at), and the change is recorded under `fire.json["ignition_adjusted"]`
-(`original`/`adjusted` lat-lon, `offset_m`, `original_fuel`, `adjusted_fuel`).
-The top-level `fire.json` `lat`/`lon` (the weather/elevation anchor) is left at
-the **original WFIGS coordinate** — only the seed moves. `--dry-run` prints what
-would happen without writing.
+Default run dir: `FireBehaviorModels/SampleData/<year>_<slug>` for
+`source="calfire"`, `.../<year>_<slug>-realdata` for `source="realdata"`
+(`[output] run_dir` still wins).
+
+**Ignition burnability preflight** (runs between fire and window); the seed's
+shape type picks the check:
+
+- **POINT seed** (`source="calfire"`): the LCP fuel cell under the WFIGS point
+  is checked on band 4. If it is non-burnable — fuel model `0`, `91–99`
+  (Scott & Burgan NB1–9), or nodata — FARSITE would grow nothing, so the seed
+  is **nudged to the nearest burnable cell** (ring search, refusal beyond
+  5 km), the moved `ignition.shp` is rewritten (the file FARSITE's command file
+  points at), and the change is recorded under `fire.json["ignition_adjusted"]`
+  (`original`/`adjusted` lat-lon, `offset_m`, `original_fuel`, `adjusted_fuel`).
+  The top-level `fire.json` `lat`/`lon` (the weather/elevation anchor) is left
+  at the **original WFIGS coordinate** — only the seed moves.
+- **POLYGON seed** (`source="realdata"`): the polygon is rasterized onto the
+  LCP and its band-4 cells are counted. Geometry is **never** adjusted (the
+  polygon *is* the observed state); the stage prints
+  `polygon ignition: <n> burnable LCP cells of <m>` and the run aborts when no
+  covered cell can burn.
+
+`--dry-run` prints what would happen without writing.
 
 **Origin-within-perimeter check** (first step of that preflight, before the fuel
 nudge): WFIGS' point of origin and CAL FIRE's crew-mapped final perimeter are
@@ -109,6 +129,39 @@ perimeter point, and the offset distance, and the error names that file. If the
 origin is genuinely correct, set `[fire] lat`/`lon` from a field-verified
 coordinate; otherwise raise `origin_tolerance_m` to accept the gap.
 `--dry-run` reports the same math without writing the PNG or aborting.
+
+### 3.1 `[realdata]` — v5 real-data ignition (`source = "realdata"`)
+
+Selects a fire and one 12 h frame of the v5 product
+(`<root>/fires.csv`, `<root>/samples.csv`, `<root>/samples/<fire_id>.npz`) and
+writes the frame's burned cells as the polygon ignition, the end frame as the
+reference perimeter, and a `fire.json` with a `realdata` audit block.
+
+| Key | Type | Default | Meaning / constraint |
+|---|---|---|---|
+| `root` | path | — | v5 product directory. **Required** when `[fire] source="realdata"` and `enable=true` |
+| `fire_id` | str | — | exact `fire_id`, e.g. `V5_2025_2025_187`; skips the name/year match |
+| `start_step` | int | — | 0-based frame whose observed burn becomes the ignition. **Required**; `0 <= start_step < n_samples` |
+| `hours` | int | last frame | reference lead in hours, a positive multiple of 12 (`start_step + hours/12` must exist). Omit to use the fire's last frame |
+
+Only valid with `[fire] source="realdata"` — the loader dies if any `[realdata]`
+key is set with the CAL FIRE source. Selection is by `[fire] name`+`year`
+(case-insensitive name; year from `fire_id`), narrowed by `[fire] inc`
+(trailing six digits of the incident number) or replaced by `fire_id`;
+anything but exactly one match lists the candidates and exits 2.
+
+The frame's `t_input` is fire-local wall clock, converted to UTC with
+`[simulation] row_timezone` (default: a timezonefinder lookup on the fire
+centroid). `fire.json` gets `alarm_date` = that UTC instant and `cont_date` =
+`alarm_date + hours`, plus `lat`/`lon` = an interior point of the ignition
+polygon unless `[fire] lat`/`lon` override it. Keep `[simulation] start`/`end`
+equal to the selected frame times so the weather/wind window matches the
+product frames.
+
+The start frame is used **as observed**: pre-existing burn in that frame stays
+in the ignition polygon by design (Palisades: sample 13 = first real frame,
+146 cells; its 15 pre-Palisades cells remain). `configs/config.palisades-
+realdata.toml` is the worked example (start_step 13, hours 144).
 
 ---
 

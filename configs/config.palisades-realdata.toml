@@ -1,0 +1,103 @@
+# config.palisades-realdata.toml - Palisades 2025 driven by the v5 real-data
+# product instead of CAL FIRE FRAP+WFIGS.
+#
+#   python tools/orchestrate.py --config configs/config.palisades-realdata.toml --dry-run
+#
+# Difffers from config.palisades.toml only in the ignition source, the six-day
+# burn window, and the (new) run dir:
+#   * [fire] source = "realdata" + [realdata] selects one 12 h frame
+#     (start_step 13 = 2025-01-07 12:00 PST, the first frame carrying the
+#     Palisades burn) and writes its 146 burned cells as a POLYGON ignition.
+#     The 15 pre-Palisades cells (Lachman/placeholder) stay in that frame by
+#     design - full-frame policy, no burn subtraction.
+#   * [realdata] hours = 144 -> reference frame is step 25
+#     (2025-01-13 20:00Z), the last frame in the product's 32-sample window.
+#   * [windninja] enable = true: the six-day window needs fresh hourly grids;
+#     never point run_root at the 5-day Palisades windroot (stale grid pairs
+#     are reused without a coverage check).
+# FARSITE itself is Windows-only; the paths below are the Windows-machine run.
+
+[fire]
+enable = true
+source = "realdata"
+name = "Palisades"
+year = 2025
+# inc = "LDF 00000738"        # optional tiebreak; trailing six digits compared
+# lat = 34.06778              # optional anchor override (WGS84); give BOTH.
+# lon = -118.55112            #   Default: the ignition polygon's interior point
+# crs = "EPSG:5070"           # optional shapefile CRS; default = LCP CRS
+# fire_json = null            # unused when enable=true (output: <run_dir>/fire.json)
+
+[realdata]
+root = "/mnt/wildfire/real-data/v5_wildfires_2026-10-08"
+start_step = 13               # frame whose observed burn becomes the ignition
+hours = 144                   # reference lead (multiple of 12); 13 + 144/12 = 25
+# fire_id = "V5_2025_2025_187"  # optional direct selection (skips name/year)
+
+[landscape]
+enable = false                # reuse the existing Palisades LCP (must cover the
+                              #   2025-01-07..13 footprint)
+lcp = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\Validation\\landscape.tif"
+
+[simulation]
+start = "2025-01-07T20:00"    # = realdata start frame 13 (2025-01-07 12:00 PST)
+end = "2025-01-13T20:00"      # = 144 h later (sample 25)
+row_timezone = "America/Los_Angeles"
+lead_days = 3                 # fuel-conditioning days prepended before start
+burn_periods = [
+	["2025-01-07T20:00", "2025-01-08T03:00"],
+	["2025-01-08T17:00", "2025-01-09T03:00"],
+	["2025-01-09T17:00", "2025-01-10T03:00"],
+	["2025-01-10T17:00", "2025-01-11T03:00"],
+	["2025-01-11T17:00", "2025-01-12T03:00"],
+	["2025-01-12T17:00", "2025-01-13T03:00"],
+	["2025-01-13T17:00", "2025-01-13T20:00"]
+]                             # each night = local 09:00..19:00 America/Los_Angeles;
+                              #   first/last clamped to the simulation window
+
+[windninja]
+enable = true                 # six-day window: new hourly PASTCAST grids required
+command = "C:\\WindNinja\\WindNinja-4.0.0\\bin\\WindNinja_cli.exe"
+                              # empty => write <run>/windroot/<slug>.cfg and pause
+# run_root = "…/windroot"      # default <run>/windroot (fresh dir, required here)
+threads = 6
+mesh_m = 180
+[windninja.options]
+initialization_method = "wxModelInitialization"
+wx_model_type = "PASTCAST-GCP-HRRR-CONUS-3-KM"
+vegetation = "brush"
+input_wind_height = 10.0
+units_input_wind_height = "ft"
+output_wind_height = 20.0
+units_output_wind_height = "ft"
+output_speed_units = "mph"
+diurnal_winds = "true"
+
+[weather]
+enable = true                 # 145 window hours + 72 lead hours of HRRR
+# wxs = "…/<slug>-hrrr.wxs"   # reuse path when enable=false
+# cache_dir = "…/.cache/hrrr"  # default FireBehaviorModels/.cache/hrrr
+threads = 4
+elevation_tol_ft = 500
+
+[farsite]
+enable = true
+command = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\bin\\runfarsite.exe"
+# cwd = null                  # default repo root (needs FireBehaviorModels/bin on PATH)
+barrier = "0"
+# out_base = "…/farsite-out/<slug>"  # default <run>/farsite-out/<slug>
+outputs_type = 2
+timestep = 60
+distance_res = 30
+perimeter_res = 60
+spot_grid_resolution = 10
+spot_probability = 0.1
+spot_ignition_delay = 0
+minimum_spot_distance = 30
+acceleration_on = 1
+fill_barriers = 0
+foliar_moisture_content = 100.0
+crown_fire_method = "Finney"
+
+[output]
+run_dir = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\SampleData\\2025_palisades-realdata"

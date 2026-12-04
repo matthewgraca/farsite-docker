@@ -1,12 +1,13 @@
 # tools — FARSITE weather/wind data-prep scripts
 
-Six command-line utilities that prep FARSITE/FlamMap inputs from CAL
-FIRE/IRWIN, HRRR, and WindNinja-computed data (and compare the simulated
-perimeter against the real one):
+Seven command-line utilities that prep FARSITE/FlamMap inputs from CAL
+FIRE/IRWIN, the v5 real-data product, HRRR, and WindNinja-computed data (and
+compare the simulated perimeter against the real one):
 
 | Script | Input | Output |
 |---|---|---|
-| `calfire_ignition.py` | CAL FIRE perimeter + IRWIN ignition point (network) | `ignition` + `reference_perimeter` shapefiles + `fire.json` |
+| `calfire_ignition.py` | CAL FIRE perimeter + IRWIN ignition point (network) | point `ignition` + `reference_perimeter` shapefiles + `fire.json` |
+| `realdata_ignition.py` | v5 real-data product frame (offline) | polygon `ignition` + `reference_perimeter` shapefiles + `fire.json` |
 | `hrrr_to_wxs.py` | HRRR sfc analysis archive (network) | FARSITE `.wxs` weather stream |
 | `runroot_to_atm.py` | WindNinja run2 wind grids (`_vel.asc`/`_ang.asc`, offline) | FARSITE `.atm` + resampled wind grids |
 | `ingest_landscape.py` | LANDFIRE Product Service (LFPS) landscape (network) | FARSITE/WindNinja multi-band landscape `.tif` (+ optional elevation DEM) |
@@ -21,13 +22,14 @@ Run all from the **repo root** (`python tools/<script.py> ...`). Any
 relative path defaults or flags resolve against the run CWD; the scripts'
 `--out` defaults are therefore already prefixed with `FireBehaviorModels/`
 so default-omission writes into the app's sample-data tree
-(`FireBehaviorModels/SampleData/Palisades/`). All six run natively on
+(`FireBehaviorModels/SampleData/Palisades/`). All seven run natively on
 Windows too (Python ≥ 3.11); see `WINDOWS.md` at the repo root.
 
 `runroot_to_atm.py` imports helpers (`die`, `_STAMP_RE`, `parse_utc`,
-`resolve_timezone`), `calfire_ignition.py` imports `die`, and
-`ingest_landscape.py` (plus `compare_perimeter.py`) imports `die` from
-`hrrr_to_wxs.py`; all six files must
+`resolve_timezone`), `realdata_ignition.py` imports the shapefile/fire.json
+writers (`_attrs_for`, `die`, `write_polygon_shp`) from `calfire_ignition.py`,
+and `ingest_landscape.py` (plus `compare_perimeter.py`) imports `die` from
+`hrrr_to_wxs.py`; all seven files must
 stay in the same directory. Each
 script's own docstring is the authority on data contracts;
 `python tools/<script.py> --help` prints the full option list.
@@ -105,6 +107,65 @@ Notes:
   requires it).
 - Outputs land under the gitignored `FireBehaviorModels/` tree by default, so
   they stay untracked.
+
+---
+
+## realdata_ignition.py — v5 real-data frame → FARSITE polygon ignition
+
+Pipeline head for the v5 real-data product (`fires.csv`, `samples.csv`,
+`samples/<fire_id>.npz`): starts a run from an **observed** fire state instead
+of a point of origin. It picks one 12 h frame and writes the same three
+artifacts as `calfire_ignition.py`:
+
+- `ignition.*` — the selected frame's burned cells as one multipart POLYGON
+  (`FARSITE_IGNITION_FILE`); FARSITE ignites every cell it covers.
+- `reference_perimeter.*` — the end frame's burned cells, for
+  `compare_perimeter.py`.
+- `fire.json` — `alarm_date` (frame `t_input` converted to UTC), `cont_date`
+  (`alarm_date + --hours`), the `lat`/`lon` anchor (an interior point of the
+  ignition polygon, so it is always inside the reference perimeter), and a
+  `realdata` block with `fire_id`, steps, times, and cell counts.
+
+`samples.csv` `t_input`/`t_label` are fire-local wall clock; `--row-timezone`
+(or a timezonefinder lookup on the fire centroid) converts them to UTC.
+
+```
+python tools/realdata_ignition.py --real-data <v5 root> \
+  --fire-name <name> --year YYYY --start-step N [options]
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--real-data` | *(required)* | v5 product root |
+| `--fire-name`, `--year` | *(required unless `--fire-id`)* | `fires.csv` selection (name case-insensitive; year from `fire_id`) |
+| `--fire-id` | *(none)* | exact `fire_id`, e.g. `V5_2025_2025_187` |
+| `--inc` | *(none)* | tiebreak by incident number; only the trailing six digits are compared |
+| `--start-step` | *(required)* | frame index whose observed burn becomes the ignition |
+| `--hours` | last frame | reference lead, a positive multiple of 12 (`start_step + hours/12` must exist) |
+| `--row-timezone` | timezonefinder | IANA zone of the `samples.csv` clock; pass `UTC` if a product ever stores UTC |
+| `--lat`, `--lon` | polygon interior point | anchor override (give both); never changes the polygon |
+| `--crs` | `EPSG:4326` | output CRS, same WKT1_GDAL `.prj` behavior as `calfire_ignition.py` |
+| `--out-dir` | `FireBehaviorModels/SampleData/<year>_<slug>-realdata` | output directory |
+
+```bash
+# Palisades 2025: frame 13 (2025-01-07 12:00 PST) -> frame 25 (144 h later)
+python tools/realdata_ignition.py \
+  --real-data /mnt/wildfire/real-data/v5_wildfires_2026-10-08 \
+  --fire-name Palisades --year 2025 --start-step 13 --hours 144 \
+  --row-timezone America/Los_Angeles --crs EPSG:5070 \
+  --out-dir FireBehaviorModels/SampleData/2025_palisades-realdata
+```
+
+Notes:
+- The start frame is used **as observed**: burn already present in it stays in
+  the ignition polygon (Palisades frame 13 = 146 cells, including 15
+  pre-Palisades cells). There is no pre-start burn subtraction and no
+  "first real frame" heuristic.
+- A start frame with no burned cells, or a lead that reads past the last
+  sample, exits 2 with the available `start_step..n-1` range.
+- `[fire] source = "realdata"` in `orchestrate.py` wraps this tool (see
+  `configs/config.palisades-realdata.toml`); the orchestrator's burnability
+  preflight counts the polygon's burnable LCP cells and never moves it.
 
 ---
 
