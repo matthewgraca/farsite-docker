@@ -20,14 +20,17 @@ Activate with `conda activate flammap`.
 
 ## Binary runtime environment
 
-`orchestrate.py` now **self-supplies the native runtime variables**: its
+`orchestrate.py` **self-supplies the native runtime variables per child**: its
 Python stages neutralize `PROJ_LIB`/`PROJ_DATA` in-process (a stray value
 pointing at the repo's older proj.db makes the conda pyproj reproject valid
-WGS84 points to `(inf, inf)`), while the `runfarsite`/`WindNinja` subprocesses
-get exactly `GDAL_DATA`, `WINDNINJA_DATA`, `PROJ_LIB`, and `PROJ_DATA`
-re-injected from `FireBehaviorModels\bin\share\...` (computed from the repo
-layout, independent of the shell). **So the pipeline terminal does not need any
-of these variables** - the only requirement is `conda activate flammap`.
+WGS84 points to `(inf, inf)`). `runfarsite` gets `GDAL_DATA`, `WINDNINJA_DATA`,
+`PROJ_LIB`, and `PROJ_DATA` from `FireBehaviorModels\bin\share\...` (computed
+from the repo layout, independent of the shell). WindNinja 4.0 gets only
+`GDAL_DATA`/`WINDNINJA_DATA`; both PROJ variables are removed, because the CLI
+self-discovers its own layout-6 `share\windninja\proj-data\data\proj.db` and an
+inherited repo path (layout 4) shadows it. **So the pipeline terminal does not
+need any of these variables** - the only requirement is `conda activate
+flammap`.
 
 If you run the native binaries *manually* (outside the pipeline), give them
 the repo data dirs yourself — either `FireBehaviorModels\SetEnv.bat`
@@ -38,11 +41,12 @@ fine for a native-only shell, not the pipeline shell) or these:
 |---|---|
 | `PATH` | *(not required)* — the exes load their DLL family from their own directory |
 | `GDAL_DATA` | `FireBehaviorModels\bin\share\gdal-data` |
-| `PROJ_LIB` | `FireBehaviorModels\bin\share\proj` |
-| `PROJ_DATA` | `FireBehaviorModels\bin\share\proj` |
+| `PROJ_LIB` | `FireBehaviorModels\bin\share\proj` — **`runfarsite` only** |
+| `PROJ_DATA` | `FireBehaviorModels\bin\share\proj` — **`runfarsite` only** |
 | `WINDNINJA_DATA` | `FireBehaviorModels\bin\share\windninja-data` |
 
-cmd equivalent (paths under `C:\path\to`) for a manual native-run terminal:
+cmd equivalent (paths under `C:\path\to`) for a manual **`runfarsite`** native
+run:
 
 ```bat
 set "GDAL_DATA=C:\path\to\FireBehaviorModels\bin\share\gdal-data"
@@ -51,8 +55,14 @@ set "PROJ_DATA=C:\path\to\FireBehaviorModels\bin\share\proj"
 set "WINDNINJA_DATA=C:\path\to\FireBehaviorModels\bin\share\windninja-data"
 ```
 
-These point at the repo's **native** data and must match the DLLs the exes load
-(the repo's `bin` stack).
+For a manual **WindNinja 4.0 CLI** run, set only `GDAL_DATA`/`WINDNINJA_DATA`
+(or nothing) and leave the two PROJ variables unset; the CLI finds its own
+layout-6 database under `share\windninja\proj-data\data`. Pointing
+`PROJ_LIB`/`PROJ_DATA` at the repo makes WindNinja load the layout-4 db and
+fails the DEM bounds transform with `ENGCRS[...Unknown engineering datum]`.
+
+These repo paths point at the **native** data and must match the DLLs the exes
+load (the repo's `bin` stack).
 …
 **`PROJ_LIB`/`PROJ_DATA` caveat:** neither may point at
 `FireBehaviorModels\bin\share\proj` in the terminal that runs the *Python*
@@ -61,10 +71,12 @@ variable set there the conda `pyproj 3.8/PROJ 9.8` quietly emits `(inf, inf)`
 for valid WGS84 coordinates — `reprojecting to EPSG:5070 produced a
 non-finite vertex ... -> (inf, inf)` / `no finite transform probe`. The tools
 now neutralize both in-process before importing pyproj, and `orchestrate.py`
-re-injects them **only into the native subprocesses** (`runfarsite`/`WindNinja`,
-which do need them — the repo's GDAL reads proj.db from these). So the
-pipeline works with a bare `conda activate flammap`; only manual native runs
-need the four vars above.
+re-injects them **only into the `runfarsite` child** (the repo's 3.11-era DLL
+stack reads proj.db from these). The WindNinja 4.0 child gets neither variable
+and self-discovers the CLI's own database. So the pipeline works with a bare
+`conda activate flammap`; only manual `runfarsite` runs need the four vars
+above. A manual WindNinja 4.0 run needs `GDAL_DATA`/`WINDNINJA_DATA` (or its
+own equivalents) and no PROJ variables.
 
 `FireBehaviorModels\bin` does **not** need to be on `PATH` — the native exes
 resolve their sibling DLLs from their own directory. Prepending `bin` to `PATH`

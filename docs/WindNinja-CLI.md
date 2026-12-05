@@ -61,30 +61,44 @@ model/elevation downloads, `boost_*` for option parsing, MSVC runtime, …); it
 does **not** load the repo's `FireBehaviorModels/bin` DLLs — those belong to
 the 3.11 engine embedded in `runfarsite`.
 
-WindNinja's GDAL/proj/timezone data can come from either the CLI's own `share`
-dirs or the repo's; both are the same plain data files. If you point them at
-the repo's:
+On Windows, WindNinja 4.0 locates its own data relative to the exe
+(`<install>\share\windninja\`): `proj-data\data\proj.db` (layout 6),
+`gdal-data\data\`, and the timezone files. Do **not** set `PROJ_LIB` or
+`PROJ_DATA` to the repo's `FireBehaviorModels/bin/share/proj`: that `proj.db`
+is layout 4 while the CLI's PROJ requires >=6, and `PROJ_DATA` outranks the
+CLI's own `CPLSetConfigOption("PROJ_LIB", ...)`, so WindNinja loads the old
+database instead. The DEM's EPSG:5070 geokeys then fail to resolve and the CLI
+dies with `ENGCRS["NAD83 / Conus Albers", "Unknown engineering datum"]` /
+`Failed to get lat lon bounds`. `orchestrate.py` strips both PROJ variables
+from the WindNinja child; `runfarsite` still gets them.
 
-- **`WINDNINJA_DATA`** must be set to `FireBehaviorModels/bin/share/windninja-data`
-  (or the CLI's own equivalent). If it is unset WindNinja fails:
-  `Could not initialize WindNinja, try setting WINDNINJA_DATA`.
-- **`GDAL_DATA`** → `FireBehaviorModels/bin/share/gdal-data` (or the CLI's own).
-- **`PROJ_LIB`** → `FireBehaviorModels/bin/share/proj` (or the CLI's own).
+- **`WINDNINJA_DATA`** may be set to
+  `FireBehaviorModels/bin/share/windninja-data` or the CLI's own
+  `share\windninja` (preferred). If it is unset and self-discovery fails,
+  WindNinja reports `Could not initialize WindNinja, try setting
+  WINDNINJA_DATA`.
+- **`GDAL_DATA`** may be set to `FireBehaviorModels/bin/share/gdal-data` or the
+  CLI's own `share\windninja\gdal-data\data` (preferred).
+- **`PROJ_LIB`/`PROJ_DATA`** — leave unset for the WindNinja 4.0 CLI. The repo
+  values are for `runfarsite`'s 3.11-era DLL stack only.
 
 On Windows, `FireBehaviorModels/SetEnv.bat` sets PATH plus `GDAL_DATA`/
-`PROJ_LIB`/`WINDNINJA_DATA` for `runfarsite`. The standalone CLI needs **only**
-the three data variables — it resolves its own DLLs from its install directory,
-so `FireBehaviorModels/bin` does **not** need to be on PATH. Avoid adding a
+`PROJ_LIB`/`WINDNINJA_DATA` for `runfarsite` (the embedded 3.11 stack needs the
+repo's layout-4 `proj.db`). The standalone CLI needs **only**
+`GDAL_DATA`/`WINDNINJA_DATA` — and must not inherit `PROJ_LIB`/`PROJ_DATA` —
+and resolves its own DLLs from its install directory, so
+`FireBehaviorModels/bin` does **not** need to be on PATH. Avoid adding a
 second `gdal.dll`/`proj_9.dll` to PATH when the Python pipeline runs in the same
 shell: a foreign GDAL earlier in the search order makes `rasterio` fail with
 `DLL load failed … specified procedure could not be found` (the conda-vs-OSGeo
 case the Windows recipe documents). Outside Windows the CLI must run under a
 runtime that loads the DLLs (e.g. Wine on Linux) or use a native Linux
 WindNinja build that bundles the same data files. Set
-`WINDNINJA_DATA`/`GDAL_DATA`/`PROJ_LIB` explicitly when scripting; do **not**
-rely on a shell profile. On native Windows set the data variables in the **same
-terminal** that launches `orchestrate.py` — its `WindNinja_cli` subprocess
-inherits them.
+`WINDNINJA_DATA`/`GDAL_DATA` explicitly when scripting a manual CLI run, and
+leave `PROJ_LIB`/`PROJ_DATA` unset; do **not** rely on a shell profile. The
+orchestrator computes these for its WindNinja child from the repo layout and
+removes the PROJ pair, so the pipeline terminal needs no native data variables
+at all.
 
 Input data requirements:
 
@@ -370,6 +384,7 @@ See `FARSITE-CLI.md` for the `RAWS`/`FARSITE_ATM_FILE` input-switch details.
 ## 7. Common failure modes & gotchas
 
 - **`Could not initialize WindNinja, try setting WINDNINJA_DATA`** — missing/invalid `WINDNINJA_DATA` (or the data files inside it).
+- **`ENGCRS["NAD83 / Conus Albers", "Unknown engineering datum"]` / `Failed to get lat lon bounds of the GDAL dataset`** — WindNinja loaded the repo's layout-4 `FireBehaviorModels/bin/share/proj/proj.db` via inherited `PROJ_LIB`/`PROJ_DATA`. Unset both and let the 4.0 CLI find its own `share\windninja\proj-data\data\proj.db`; a manual run must not point PROJ at the repo.
 - **"DEM does not contain spatial reference information"** — elevation must be projected; WindNinja cannot operate on a raw elevation raster.
 - **"Cannot be identified as a valid weather model initialization file"** — `forecast_filename` is not a readable projected GRIB/NC file.
 - **"Cannot initialize with a forecast file in lat/long spacing"** — forecasts must be in a projected CRS.

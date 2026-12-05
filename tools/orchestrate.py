@@ -35,8 +35,9 @@ from pathlib import Path
 # repo's older bundled proj.db, which is still set in some recipe terminals)
 # makes the conda pyproj return (inf, inf) / no finite result for valid WGS84
 # coordinates. pyproj falls back to its own installed data dir when these are
-# unset, and the native exes locate their proj.db by DLL-relative path, so
-# neutralize the pair for this Python process regardless of the shell.
+# unset, and the native children get exactly the data they need via
+# _native_env() below, so neutralize the pair for this Python process
+# regardless of the shell.
 for _proj_k in ("PROJ_LIB", "PROJ_DATA"):
     os.environ.pop(_proj_k, None)
 
@@ -47,23 +48,31 @@ TOOL_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOL_DIR.parent
 
 
-def _native_env():
-    """os.environ + the repo's bundled GDAL/PROJ/WindNinja data variables.
+def _native_env(*, proj=True):
+    """os.environ + the native child's data variables.
 
     The Python stages deliberately neutralize PROJ_LIB/PROJ_DATA in-process
     (a stray value pointing at the repo's older proj.db breaks conda pyproj
-    transforms into (inf, inf)), but the native binary children - runfarsite,
-    WindNinja - need exactly those data dirs (their bundled GDAL reads
-    proj.db from them). Compute them from the repo layout so the pipeline is
-    independent of terminal state; passing this env to a native subprocess
-    restores what Python couldn't safely inherit.
+    transforms into (inf, inf)). Compute the native vars from the repo layout
+    so the pipeline is independent of terminal state.
+
+    ``proj=True`` restores the repo's bundled proj.db for runfarsite's
+    3.11-era DLL stack. ``proj=False`` removes PROJ_LIB/PROJ_DATA entirely:
+    WindNinja 4.0 is self-contained and locates its own layout-6 database
+    relative to the exe, and an inherited repo path would shadow it
+    (``PROJ_DATA`` outranks WindNinja's own ``CPLSetConfigOption``).
     """
     env = dict(os.environ)
     share = REPO_ROOT / "FireBehaviorModels" / "bin" / "share"
-    for var, sub in (("PROJ_LIB", "proj"), ("PROJ_DATA", "proj"),
-                     ("GDAL_DATA", "gdal-data"),
+    for var, sub in (("GDAL_DATA", "gdal-data"),
                      ("WINDNINJA_DATA", "windninja-data")):
         env[var] = str(share / sub)
+    if proj:
+        for var in ("PROJ_LIB", "PROJ_DATA"):
+            env[var] = str(share / "proj")
+    else:
+        for var in ("PROJ_LIB", "PROJ_DATA"):
+            env.pop(var, None)
     return env
 
 
@@ -873,7 +882,7 @@ class Runner:
         self.out_base = None
 
     # ------------------------------------------------------------------ io --
-    def run_cmd(self, stage, argv, *, cwd=None, native=False):
+    def run_cmd(self, stage, argv, *, cwd=None, native=False, proj=True):
         argv = [str(a) for a in argv]
         cwd = cwd or REPO_ROOT
         if self.dry:
@@ -882,11 +891,13 @@ class Runner:
             return
         print(f"\n[stage: {stage}]")
         print(f"  $ {' '.join(argv)}   (cwd: {cwd})")
-        # native binaries (runfarsite / WindNinja) need the repo's bundled
-        # GDAL/PROJ data, which the Python stages deliberately must NOT see
-        # (a stray PROJ_LIB/PROJ_DATA breaks conda pyproj transforms) - give
-        # each child exactly the env it needs.
-        r = subprocess.run(argv, cwd=cwd, env=_native_env() if native else None)
+        # native binaries get exactly the data env they need: runfarsite the
+        # repo's bundled GDAL/PROJ (its 3.11-era DLL stack), WindNinja only
+        # GDAL/WindNinja data (it finds its own proj.db). The Python stages
+        # deliberately must NOT see PROJ_LIB/PROJ_DATA (a stray value breaks
+        # conda pyproj transforms).
+        r = subprocess.run(argv, cwd=cwd,
+                           env=_native_env(proj=proj) if native else None)
         if r.returncode != 0:
             die(f"stage '{stage}' failed (rc={r.returncode}): {' '.join(argv)}")
 
@@ -1189,7 +1200,7 @@ class Runner:
                       f" (pair verification skipped in dry-run)")
                 return
             self.run_cmd("windninja", [*split_command(command), str(cfg_path)],
-                         native=True)
+                         native=True, proj=False)
             if not scan_frames(self.wind_root):
                 die(f"no pairs produced under {self.wind_root} after running "
                     f"{command}; run WindNinja manually and re-run")

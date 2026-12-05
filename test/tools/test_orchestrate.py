@@ -493,12 +493,17 @@ def test_integration_live_hrrr_assembly(tmp_path):
     shutil.rmtree(out_dir, ignore_errors=True)
 
 
-def test_native_spawn_env_adds_repo_data_dirs(monkeypatch):
-    """Native children (runfarsite/WindNinja) must get the repo's bundled
-    GDAL/PROJ data dirs in their env - which the Python stages deliberately
-    neutralize in-process because a stray PROJ_LIB/PROJ_DATA breaks conda
-    pyproj transforms into (inf, inf)."""
+def test_native_spawn_env_scopes_repo_proj_data(monkeypatch):
+    """runfarsite gets the repo's bundled GDAL/PROJ data; WindNinja 4.0 must
+    NOT inherit PROJ_LIB/PROJ_DATA (its own layout-6 proj.db is found relative
+    to the exe, and the repo's layout-4 db shadows it). Python children keep
+    the clean in-process env."""
     import orchestrate as o
+
+    share = o.REPO_ROOT / "FireBehaviorModels" / "bin" / "share"
+    hostile = str(share / "proj")
+    for var in ("PROJ_LIB", "PROJ_DATA", "GDAL_DATA", "WINDNINJA_DATA"):
+        monkeypatch.setenv(var, hostile)
 
     captured = {}
     def fake_run(argv, cwd=None, env=None):
@@ -509,11 +514,18 @@ def test_native_spawn_env_adds_repo_data_dirs(monkeypatch):
     runner = o.Runner({}, dry=False)
     runner.run_cmd("farsite-run", ["runfarsite.exe", "inputs.txt"], native=True)
     assert captured["env"] is not None
-    proj_dir = o.REPO_ROOT / "FireBehaviorModels" / "bin" / "share" / "proj"
-    assert Path(captured["env"]["PROJ_LIB"]) == proj_dir
-    assert Path(captured["env"]["PROJ_DATA"]) == proj_dir
-    assert Path(captured["env"]["GDAL_DATA"]) == \
-        o.REPO_ROOT / "FireBehaviorModels" / "bin" / "share" / "gdal-data"
+    assert Path(captured["env"]["PROJ_LIB"]) == share / "proj"
+    assert Path(captured["env"]["PROJ_DATA"]) == share / "proj"
+    assert Path(captured["env"]["GDAL_DATA"]) == share / "gdal-data"
+    assert Path(captured["env"]["WINDNINJA_DATA"]) == share / "windninja-data"
+
+    runner.run_cmd("windninja", ["WindNinja_cli.exe", "fire.cfg"],
+                   native=True, proj=False)
+    assert captured["env"] is not None
+    assert "PROJ_LIB" not in captured["env"]
+    assert "PROJ_DATA" not in captured["env"]
+    assert Path(captured["env"]["GDAL_DATA"]) == share / "gdal-data"
+    assert Path(captured["env"]["WINDNINJA_DATA"]) == share / "windninja-data"
 
     runner.run_cmd("fire", [str(o.REPO_ROOT / "tools" / "calfire_ignition.py")])
     assert captured["env"] is None      # python children inherit the clean env

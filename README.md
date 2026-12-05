@@ -18,6 +18,10 @@ Set env variables:
 set "GDAL_DATA=C:\path\to\FireBehaviorModels\bin\share\gdal-data"
 set "WINDNINJA_DATA=C:\path\to\FireBehaviorModels\bin\share\windninja-data"
 ```
+
+For a manual WindNinja 4.0 CLI run, do **not** set `PROJ_LIB`/`PROJ_DATA` to
+`FireBehaviorModels\bin\share\proj`; the CLI finds its own layout-6 `proj.db`
+under its install, and the repo's layout-4 db breaks DEM CRS resolution.
 # Caveats
 
 If your eccodes is borked due to Windows being a wonderful OS:
