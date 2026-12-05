@@ -369,6 +369,37 @@ def _signed_area(ring):
     return 0.5 * s
 
 
+def _geometry_path(geom, ox, oy):
+    """Path with closed MOVETO/LINETO/CLOSEPOLY subpaths for one geometry.
+
+    Outer rings are CCW and holes CW, so the nonzero winding rule renders holes
+    correctly. Vertices are shifted by (ox, oy): Agg's vector-polygon fill
+    silently degrades for coordinates ~1e7 m from the origin, so the whole
+    scene is drawn near (0, 0). CLOSEPOLY matters for the unfilled ignition
+    outline: without it the stroke stops at the ring's first/last vertex and
+    leaves a gap. matplotlib is imported lazily here (tools convention).
+    """
+    from matplotlib.path import Path as MplPath
+
+    polys = geom.geoms if geom.geom_type == "MultiPolygon" else [geom]
+    verts, codes = [], []
+    for poly in polys:
+        ext = list(poly.exterior.coords)[:-1]
+        rings = [(ext, True)] + [
+            (list(h.coords)[:-1], False) for h in poly.interiors]
+        for ring, outer in rings:
+            if len(ring) < 3:
+                continue
+            if (_signed_area(ring) > 0) != outer:   # outer -> CCW, hole -> CW
+                ring = ring[::-1]
+            verts.extend((x - ox, y - oy) for x, y in ring)
+            codes += [MplPath.MOVETO] + [MplPath.LINETO] * (len(ring) - 1)
+            # Close the stroke (and fill) back to the ring's first vertex.
+            verts.append((ring[0][0] - ox, ring[0][1] - oy))
+            codes.append(MplPath.CLOSEPOLY)
+    return MplPath(np.asarray(verts, dtype=float), codes)
+
+
 def plot_overlay(result, pair, basemap, out_path, title, ignition=None):
     """Overlay the two footprints on the basemap (or a plain frame) as a PNG.
 
@@ -383,34 +414,13 @@ def plot_overlay(result, pair, basemap, out_path, title, ignition=None):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
-    from matplotlib.path import Path as MplPath
     from matplotlib.patches import PathPatch, Patch
     from matplotlib.ticker import FuncFormatter
 
     ref_geom, sim_geom = pair
 
-    def path_for(geom, ox, oy):
-        """Path with MOVETO/LINETO subpaths; outer rings CCW, holes CW, so the
-        nonzero winding rule renders holes correctly. Vertices are shifted by
-        (ox, oy): Agg's vector-polygon fill silently degrades for coordinates
-        ~1e7 m from the origin, so the whole scene is drawn near (0, 0)."""
-        polys = geom.geoms if geom.geom_type == "MultiPolygon" else [geom]
-        verts, codes = [], []
-        for poly in polys:
-            ext = list(poly.exterior.coords)[:-1]
-            rings = [(ext, True)] + [
-                (list(h.coords)[:-1], False) for h in poly.interiors]
-            for ring, outer in rings:
-                if len(ring) < 3:
-                    continue
-                if (_signed_area(ring) > 0) != outer:   # outer -> CCW, hole -> CW
-                    ring = ring[::-1]
-                verts.extend((x - ox, y - oy) for x, y in ring)
-                codes += [MplPath.MOVETO] + [MplPath.LINETO] * (len(ring) - 1)
-        return MplPath(np.asarray(verts, dtype=float), codes)
-
     def draw(ax, geom, ox, oy, **kw):
-        ax.add_patch(PathPatch(path_for(geom, ox, oy), fill=True, **kw))
+        ax.add_patch(PathPatch(_geometry_path(geom, ox, oy), fill=True, **kw))
 
     minx, miny, maxx, maxy = ref_geom.union(sim_geom).bounds
     pad = max((maxx - minx), (maxy - miny), 1.0) * 0.05

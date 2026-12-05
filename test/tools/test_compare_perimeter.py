@@ -16,9 +16,9 @@ import shapefile
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
-from compare_perimeter import (compare, compute, load_final_perimeters,
-                               load_ignition, load_polygons, main,
-                               plot_overlay)
+from compare_perimeter import (_geometry_path, compare, compute,
+                               load_final_perimeters, load_ignition,
+                               load_polygons, main, plot_overlay)
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -198,6 +198,22 @@ def test_plot_overlay_with_ignition_marker(tmp_path):
                  "PALISADES — IoU = 0.250", ignition=Point(5, 5))
     assert out.is_file()
     assert out.stat().st_size > 0
+
+
+def test_geometry_path_closes_every_ring():
+    """The unfilled ignition outline is stroked from the path; each outer/hole
+    ring must end in CLOSEPOLY or the last edge is left open."""
+    from matplotlib.path import Path as MplPath
+
+    poly = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)],
+                   [[(2, 2), (4, 2), (4, 4), (2, 4)]])
+    path = _geometry_path(poly, 0.0, 0.0)
+    starts = [i for i, c in enumerate(path.codes) if c == MplPath.MOVETO]
+    assert len(starts) == 2                  # exterior + hole
+    for n, start in enumerate(starts):
+        end = starts[n + 1] if n + 1 < len(starts) else len(path.codes)
+        assert path.codes[end - 1] == MplPath.CLOSEPOLY
+        assert path.vertices[end - 1] == pytest.approx(path.vertices[start])
 
 
 def test_plot_overlay_with_ignition_polygon(tmp_path):
