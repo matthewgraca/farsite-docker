@@ -37,7 +37,7 @@ hours = 144                   # reference lead (multiple of 12); 13 + 144/12 = 2
 [landscape]
 enable = false                # reuse the existing Palisades LCP (must cover the
                               #   2025-01-07..13 footprint)
-lcp = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\Validation\\landscape.tif"
+lcp = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\Validation\\2025_palisades-realdata\\landscape.tif"
 
 [simulation]
 start = "2025-01-07T20:00"    # = realdata start frame 13 (2025-01-07 12:00 PST)
@@ -100,4 +100,4 @@ foliar_moisture_content = 100.0
 crown_fire_method = "Finney"
 
 [output]
-run_dir = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\SampleData\\2025_palisades-realdata"
+run_dir = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\SampleData\\Validation\\2025_palisades-realdata"
