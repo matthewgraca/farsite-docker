@@ -29,7 +29,7 @@ year = 2025
 # fire_json = null            # unused when enable=true (output: <run_dir>/fire.json)
 
 [realdata]
-root = "/mnt/wildfire/real-data/v5_wildfires_2026-10-08"
+root = "E:\\Research\\v5_wildfires_2026-10-08"
 start_step = 13               # frame whose observed burn becomes the ignition
 hours = 144                   # reference lead (multiple of 12); 13 + 144/12 = 25
 # fire_id = "V5_2025_2025_187"  # optional direct selection (skips name/year)
@@ -100,4 +100,4 @@ foliar_moisture_content = 100.0
 crown_fire_method = "Finney"
 
 [output]
-run_dir = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\SampleData\\Validation\\2025_palisades-realdata"
+run_dir = "C:\\Users\\mgraca\\Workspace\\farsite-docker\\FireBehaviorModels\\Validation\\2025_palisades-realdata"
