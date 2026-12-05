@@ -21,6 +21,7 @@ from shapely.geometry import box, mapping
 
 from calfire_ignition import _attrs_for, write_polygon_shp
 from orchestrate import _NB_FUEL_MODELS, ensure_polygon_ignition_burnable
+import realdata_ignition as rdi
 from realdata_ignition import WIN, main
 
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -82,6 +83,7 @@ def test_frame_polygons_and_fire_json(tmp_path):
     assert fj["alarm_date"] == "2025-01-01T12:00:00+00:00"
     assert fj["cont_date"] == "2025-01-02T00:00:00+00:00"
     assert fj["name"] == "Palisades" and fj["year"] == 2025
+    assert fj["reference_source"] == "v5 real data (NASA FEDS/VIIRS)"
 
     # the anchor is an interior point of the ignition polygon
     assert FRAME1_BBOX[1] < fj["lat"] < FRAME1_BBOX[3]
@@ -96,6 +98,40 @@ def test_frame_polygons_and_fire_json(tmp_path):
 
     # .prj stays WKT1_GDAL (runfarsite's embedded GDAL rejects WKT2)
     assert (out / "ignition.prj").read_text().startswith("GEOGCS[")
+
+
+def test_calfire_reference_replaces_v5_end_frame(tmp_path, monkeypatch):
+    """--reference-source calfire keeps the v5 ignition polygon but replaces
+    reference_perimeter with the CAL FIRE FRAP final perimeter."""
+    root = write_product(tmp_path)
+    out = tmp_path / "out"
+    calfire_geom = box(-117.990, 34.000, -117.950, 34.050)
+    cref = {
+        "geometry": mapping(calfire_geom),
+        "fire_name": "PALISADES", "year": 2025,
+        "alarm_date": datetime(2025, 1, 7, tzinfo=timezone.utc),
+        "cont_date": datetime(2025, 1, 31, tzinfo=timezone.utc),
+        "gis_acres": 23448.88, "cause": "Human", "agency": "CAL FIRE",
+        "unit_id": "LAC", "inc_num": "00000738", "irwin_id": None,
+    }
+    monkeypatch.setattr(rdi, "calfire_list_fires",
+                        lambda name, year: [cref])
+
+    assert run_cli(root, out, "--start-step", "1", "--hours", "12",
+                   "--reference-source", "calfire") == 0
+
+    fj = json.loads((out / "fire.json").read_text())
+    assert fj["reference_source"] == "CAL FIRE FRAP"
+    assert fj["realdata"]["reference_cells"] is None
+    assert fj["calfire"]["gis_acres"] == 23448.88
+    assert fj["calfire"]["cont_date"] == "2025-01-31T00:00:00+00:00"
+
+    _, _, ign_bbox = read_shp(out / "ignition.shp")
+    assert ign_bbox == pytest.approx(FRAME1_BBOX, abs=1e-9)
+    _, _, ref_bbox = read_shp(out / "reference_perimeter.shp")
+    assert ref_bbox == pytest.approx(calfire_geom.bounds, abs=1e-9)
+    with shapefile.Reader(str(out / "reference_perimeter.shp")) as r:
+        assert r.record(0)["Acres"] == pytest.approx(23448.88)
 
 
 @pytest.mark.parametrize("extra", [

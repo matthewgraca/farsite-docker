@@ -108,7 +108,7 @@ _DEFAULTS = {
                 "foliar_moisture_content": 100.0,
                 "crown_fire_method": "ScottReinhardt", "fuel_moistures": {}},
     "realdata": {"root": None, "fire_id": None, "start_step": None,
-                 "hours": None},
+                 "hours": None, "reference": "realdata"},
     "output": {"run_dir": None},
 }
 
@@ -128,7 +128,7 @@ _SECTION_KEYS = {
                 "spot_grid_resolution", "spot_probability", "spot_ignition_delay",
                 "minimum_spot_distance", "acceleration_on", "fill_barriers",
                 "foliar_moisture_content", "crown_fire_method", "fuel_moistures"),
-    "realdata": ("root", "fire_id", "start_step", "hours"),
+    "realdata": ("root", "fire_id", "start_step", "hours", "reference"),
     "output": ("run_dir",),
 }
 
@@ -329,6 +329,10 @@ def load_config(path):
                 isinstance(hours, int) and not isinstance(hours, bool)
                 and hours > 0 and hours % 12 == 0):
             die(f"[realdata] hours must be a positive multiple of 12, got {hours!r}")
+        reference = rd.get("reference", "realdata")
+        if reference not in ("realdata", "calfire"):
+            die(f"[realdata] reference must be 'realdata' or 'calfire', "
+                f"got {reference!r}")
     # fill schema defaults (validated above, so only known keys remain)
     for sec, defaults in _DEFAULTS.items():
         data.setdefault(sec, {})
@@ -1048,6 +1052,10 @@ class Runner:
                     argv += ["--inc", str(fire["inc"])]
                 if rd.get("hours") is not None:
                     argv += ["--hours", str(int(rd["hours"]))]
+                if rd.get("reference") == "calfire":
+                    argv += ["--reference-source", "calfire"]
+                    if fire.get("index") is not None:
+                        argv += ["--calfire-index", str(fire["index"])]
                 if self.cfg["simulation"].get("row_timezone"):
                     argv += ["--row-timezone",
                              str(self.cfg["simulation"]["row_timezone"])]

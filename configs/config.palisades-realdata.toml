@@ -31,7 +31,8 @@ year = 2025
 [realdata]
 root = "E:\\Research\\v5_wildfires_2026-10-08"
 start_step = 13               # frame whose observed burn becomes the ignition
-hours = 144                   # reference lead (multiple of 12); 13 + 144/12 = 25
+hours = 144                   # v5 end frame/cont_date lead; 13 + 144/12 = 25
+reference = "calfire"         # final-perimeter overlay: CAL FIRE FRAP, not v5
 # fire_id = "V5_2025_2025_187"  # optional direct selection (skips name/year)
 
 [landscape]

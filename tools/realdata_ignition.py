@@ -11,7 +11,9 @@ artifacts `calfire_ignition.py` produces:
                          multipart POLYGON - the FARSITE_IGNITION_FILE seed.
                          FARSITE ignites every cell the polygon covers, so the
                          seed is the observed state at `t_input`, not a point.
-  reference_perimeter.*  the end frame's burned cells, for compare_perimeter.
+  reference_perimeter.*  the end frame's burned cells by default, or the
+                         CAL FIRE FRAP final perimeter with
+                         `--reference-source calfire`, for compare_perimeter.
   fire.json              name/year, UTC alarm/cont dates, the lat/lon anchor
                          (weather/elevation), and a `realdata` audit block.
 
@@ -33,7 +35,9 @@ from zoneinfo import ZoneInfo
 
 # Sibling import first: it neutralizes PROJ_LIB/PROJ_DATA before pyproj snapshots
 # the data dir, and contributes the shared shapefile/fire.json writers.
-from calfire_ignition import _attrs_for, die, write_polygon_shp
+from calfire_ignition import (_attrs_for, die, write_polygon_shp,
+                              list_fires as calfire_list_fires,
+                              select_fire as calfire_select_fire)
 
 import numpy as np
 import pandas as pd
@@ -169,8 +173,15 @@ def build_parser():
     p.add_argument("--start-step", type=int, required=True,
                    help="frame index whose observed burn becomes the ignition")
     p.add_argument("--hours", type=int, default=None,
-                   help="reference frame lead in hours (positive multiple of 12; "
-                        "default: the last frame of the fire)")
+                   help="v5 end-frame/cont_date lead in hours (positive multiple "
+                        "of 12; default: the last frame of the fire)")
+    p.add_argument("--reference-source", choices=("realdata", "calfire"),
+                   default="realdata",
+                   help="reference_perimeter source: the v5 end frame (default) "
+                        "or the CAL FIRE FRAP final perimeter")
+    p.add_argument("--calfire-index", type=int, default=None,
+                   help="0-based FRAP candidate when --reference-source calfire "
+                        "matches more than one record")
     p.add_argument("--row-timezone", default=None,
                    help="IANA zone of the samples.csv timestamps (default: derived "
                         "from the fires.csv centroid with timezonefinder)")
@@ -251,15 +262,32 @@ def main(argv=None):
     if not ign_mask.any():
         die(f"no burned cells at start_step {start} ({start_utc:%Y-%m-%dT%H:%M}Z); "
             f"choose a later --start-step")
-    ref_mask = X[end, :, :, 0] > 0.5
-    if not ref_mask.any():
-        die(f"no burned cells at end_step {end} ({end_utc:%Y-%m-%dT%H:%M}Z); "
-            f"choose an earlier --hours or --start-step")
-
     ign_geom = frame_polygon(ign_mask, rows.iloc[start],
                              f"start_step {start} ({start_utc:%Y-%m-%dT%H:%M}Z)")
-    ref_geom = frame_polygon(ref_mask, rows.iloc[end],
-                             f"end_step {end} ({end_utc:%Y-%m-%dT%H:%M}Z)")
+
+    if args.reference_source == "calfire":
+        cref = calfire_select_fire(
+            calfire_list_fires(str(fire["name"]), year),
+            str(fire["name"]), year, args.calfire_index)
+        if not cref.get("geometry"):
+            die(f"CAL FIRE FRAP has no perimeter geometry for "
+                f"{cref['fire_name']} {cref['year']}")
+        ref_geom = shape(cref["geometry"])
+        if not ref_geom.is_valid:
+            ref_geom = ref_geom.buffer(0)
+        if ref_geom.is_empty:
+            die(f"CAL FIRE FRAP perimeter for {cref['fire_name']} "
+                f"{cref['year']} is empty")
+        reference_cells = None
+    else:
+        cref = None
+        ref_mask = X[end, :, :, 0] > 0.5
+        if not ref_mask.any():
+            die(f"no burned cells at end_step {end} ({end_utc:%Y-%m-%dT%H:%M}Z); "
+                f"choose an earlier --hours or --start-step")
+        ref_geom = frame_polygon(ref_mask, rows.iloc[end],
+                                 f"end_step {end} ({end_utc:%Y-%m-%dT%H:%M}Z)")
+        reference_cells = int(ref_mask.sum())
 
     if args.lat is not None:
         lat, lon = float(args.lat), float(args.lon)
@@ -274,9 +302,10 @@ def main(argv=None):
            "gis_acres": _opt(fire.get("area_acres_feds")),
            "alarm_date": start_utc, "cont_date": end_utc}
     attrs = _attrs_for(rec, lat, lon)
+    ref_attrs = _attrs_for(cref, lat, lon) if cref is not None else attrs
 
     hours = int((end_utc - start_utc).total_seconds() // 3600)
-    ignition_cells, reference_cells = int(ign_mask.sum()), int(ref_mask.sum())
+    ignition_cells = int(ign_mask.sum())
     payload = {
         "name": str(fire["name"]),
         "year": year,
@@ -286,6 +315,8 @@ def main(argv=None):
         "lon": lon,
         "crs": crs.to_epsg() if crs.to_epsg() is not None else crs.to_wkt(),
         "source": "v5 real data (NASA FEDS/VIIRS)",
+        "reference_source": ("CAL FIRE FRAP" if cref is not None
+                             else "v5 real data (NASA FEDS/VIIRS)"),
         "realdata": {
             "root": str(root),
             "fire_id": fire_id,
@@ -300,13 +331,29 @@ def main(argv=None):
             "reference_cells": reference_cells,
         },
     }
+    if cref is not None:
+        payload["calfire"] = {
+            "fire_name": cref["fire_name"],
+            "year": cref["year"],
+            "alarm_date": (cref["alarm_date"].isoformat()
+                           if cref["alarm_date"] else None),
+            "cont_date": (cref["cont_date"].isoformat()
+                          if cref["cont_date"] else None),
+            "gis_acres": cref["gis_acres"],
+            "cause": cref["cause"],
+            "agency": cref["agency"],
+            "unit_id": cref["unit_id"],
+            "inc_num": cref["inc_num"],
+            "irwin_id": cref["irwin_id"],
+        }
 
     out_dir = Path(args.out_dir) if args.out_dir else \
         Path(f"FireBehaviorModels/SampleData/{year}_{_slug(fire['name'])}-realdata")
     out_dir.mkdir(parents=True, exist_ok=True)
     # shapefiles first: a failure here leaves no fire.json claiming artifacts
     write_polygon_shp(out_dir, mapping(ign_geom), attrs, crs, base="ignition")
-    write_polygon_shp(out_dir, mapping(ref_geom), attrs, crs, base="reference_perimeter")
+    write_polygon_shp(out_dir, mapping(ref_geom), ref_attrs, crs,
+                      base="reference_perimeter")
     with open(out_dir / "fire.json", "w") as f:
         json.dump(payload, f, indent=2, sort_keys=True)
         f.write("\n")
@@ -317,7 +364,11 @@ def main(argv=None):
           f"({rows.iloc[start]['t_input']} {tz_name})")
     print(f"end {end_utc:%Y-%m-%dT%H:%M}Z")
     print(f"ignition_cells {ignition_cells}")
-    print(f"reference_cells {reference_cells}")
+    if cref is not None:
+        print(f"reference: CAL FIRE FRAP {cref['fire_name']} {cref['year']} "
+              f"({cref['gis_acres']} acres)")
+    else:
+        print(f"reference_cells {reference_cells}")
     print(f"anchor: ({lat:.6f}, {lon:.6f})  [{anchor_src}]")
     print(f"crs: {crs.to_epsg() if crs.to_epsg() is not None else crs.to_wkt()}")
     print(f"output: {out_dir}")

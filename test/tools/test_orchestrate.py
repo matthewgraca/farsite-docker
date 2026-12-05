@@ -550,6 +550,7 @@ def test_realdata_config_is_accepted_and_fills_defaults(tmp_path):
     assert cfg["fire"]["source"] == "realdata"
     assert cfg["realdata"]["start_step"] == 13
     assert cfg["realdata"]["hours"] is None
+    assert cfg["realdata"]["reference"] == "realdata"
     assert cfg["fire"]["origin_tolerance_m"] == 100.0   # schema defaults still fill
 
 
@@ -557,6 +558,8 @@ def test_realdata_config_is_accepted_and_fills_defaults(tmp_path):
     ({"realdata": {"root": None}}, "requires [realdata] root"),
     ({"realdata": {"start_step": None}}, "requires [realdata] start_step"),
     ({"realdata": {"hours": 6}}, "multiple of 12"),
+    ({"realdata": {"reference": "viirs"}},
+     "reference must be 'realdata' or 'calfire'"),
     ({"fire": {"source": "calfire"}}, "[realdata] is only valid"),
     ({"fire": {"source": "wfigs"}}, "must be 'calfire' or 'realdata'"),
 ])
@@ -596,3 +599,27 @@ def test_realdata_dry_run_plans_polygon_ignition(monkeypatch, tmp_path):
     assert "--hours 144" in argv_line
     assert "--row-timezone America/Los_Angeles" in argv_line
     assert not (tmp_path / "out").exists()
+
+
+def test_realdata_dry_run_plans_calfire_reference(monkeypatch, tmp_path):
+    """reference = 'calfire' passes the FRAP reference source (and index)."""
+    import orchestrate as o
+
+    run_root = build_scratch_run(tmp_path)
+    sections = offline_config(tmp_path, run_root=run_root)
+    sections["fire"] = {"enable": True, "source": "realdata",
+                        "name": "Palisades", "year": 2025, "index": 2}
+    sections["realdata"] = {"root": str(tmp_path / "v5"), "start_step": 13,
+                            "hours": 144, "reference": "calfire"}
+    cfg = write_config(tmp_path, "rd-calfire-dry.toml", sections)
+
+    def no_spawn(*a, **k):
+        raise AssertionError("subprocess ran during --dry-run")
+    monkeypatch.setattr(o.subprocess, "run", no_spawn)
+
+    rc, out = run_main(["--config", str(cfg), "--dry-run"])
+    assert rc == 0
+    argv_line = next(line for line in out.splitlines()
+                     if "realdata_ignition.py" in line)
+    assert "--reference-source calfire" in argv_line
+    assert "--calfire-index 2" in argv_line

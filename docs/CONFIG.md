@@ -48,7 +48,7 @@ python tools/orchestrate.py --config config.example.toml --dry-run  # plan only
 |---|---|
 | `[output]` | run directory for all artifacts (optional override) |
 | `[fire]` | ignition resolution (`source = "calfire"` or `"realdata"`) → ignition + reference-perimeter shapefiles + `fire.json` |
-| `[realdata]` | v5 product selection (frame + lead) when `[fire] source = "realdata"` |
+| `[realdata]` | v5 product selection (frame + lead) and reference-perimeter source when `[fire] source = "realdata"` |
 | `[landscape]` | LANDFIRE landscape ingestion (or reuse path) |
 | `[simulation]` | UTC burn window, time zone, fuel-conditioning lead, burn periods |
 | `[windninja]` | WindNinja CLI cfg + run (or reuse existing wind grids) |
@@ -81,7 +81,7 @@ of two sources, selected by `source`:
 | Key | Type | Default | Meaning / constraint |
 |---|---|---|---|
 | `enable` | bool | `true` | `false` ⇒ reuse `fire_json` (and its dir's `ignition.shp`), nothing runs |
-| `source` | str | `"calfire"` | `"calfire"` or `"realdata"`; `"realdata"` requires the `[realdata]` section and ignores `index` |
+| `source` | str | `"calfire"` | `"calfire"` or `"realdata"`; `"realdata"` requires the `[realdata]` section. With `[realdata] reference="calfire"`, `index` disambiguates the FRAP reference record |
 | `name` | str | — | fire name, case-insensitive. **Required** when `enable=true` |
 | `year` | int | — | year filter (FRAP `YEAR_` / v5 `fire_id` year); pins the default run dir. **Required** when enabled |
 | `index` | int | — | 0-based pick when `name` matches >1 record in a year |
@@ -134,15 +134,18 @@ coordinate; otherwise raise `origin_tolerance_m` to accept the gap.
 
 Selects a fire and one 12 h frame of the v5 product
 (`<root>/fires.csv`, `<root>/samples.csv`, `<root>/samples/<fire_id>.npz`) and
-writes the frame's burned cells as the polygon ignition, the end frame as the
-reference perimeter, and a `fire.json` with a `realdata` audit block.
+writes the frame's burned cells as the polygon ignition. The reference
+perimeter is the end frame by default, or the CAL FIRE FRAP final perimeter
+with `reference = "calfire"`; `fire.json` gets a `realdata` audit block (plus a
+`calfire` block when FRAP is the reference).
 
 | Key | Type | Default | Meaning / constraint |
 |---|---|---|---|
 | `root` | path | — | v5 product directory. **Required** when `[fire] source="realdata"` and `enable=true` |
 | `fire_id` | str | — | exact `fire_id`, e.g. `V5_2025_2025_187`; skips the name/year match |
 | `start_step` | int | — | 0-based frame whose observed burn becomes the ignition. **Required**; `0 <= start_step < n_samples` |
-| `hours` | int | last frame | reference lead in hours, a positive multiple of 12 (`start_step + hours/12` must exist). Omit to use the fire's last frame |
+| `hours` | int | last frame | v5 end-frame lead in hours, a positive multiple of 12 (`start_step + hours/12` must exist). Omit to use the fire's last frame |
+| `reference` | str | `"realdata"` | `reference_perimeter.shp` source: the v5 end frame (`"realdata"`) or the CAL FIRE FRAP final perimeter (`"calfire"`, network). With `"calfire"`, `[fire] index` disambiguates multiple FRAP records |
 
 Only valid with `[fire] source="realdata"` — the loader dies if any `[realdata]`
 key is set with the CAL FIRE source. Selection is by `[fire] name`+`year`
@@ -161,7 +164,10 @@ product frames.
 The start frame is used **as observed**: pre-existing burn in that frame stays
 in the ignition polygon by design (Palisades: sample 13 = first real frame,
 146 cells; its 15 pre-Palisades cells remain). `configs/config.palisades-
-realdata.toml` is the worked example (start_step 13, hours 144).
+realdata.toml` is the worked example (start_step 13, hours 144,
+reference = "calfire"). With the CAL FIRE reference, `realdata.reference_cells`
+is `null` and the FRAP metadata lands under `fire.json["calfire"]`; the
+ignition remains the v5 polygon.
 
 ---
 

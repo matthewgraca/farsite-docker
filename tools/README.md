@@ -119,12 +119,14 @@ artifacts as `calfire_ignition.py`:
 
 - `ignition.*` — the selected frame's burned cells as one multipart POLYGON
   (`FARSITE_IGNITION_FILE`); FARSITE ignites every cell it covers.
-- `reference_perimeter.*` — the end frame's burned cells, for
+- `reference_perimeter.*` — the end frame's burned cells by default, or the
+  CAL FIRE FRAP final perimeter with `--reference-source calfire`, for
   `compare_perimeter.py`.
 - `fire.json` — `alarm_date` (frame `t_input` converted to UTC), `cont_date`
   (`alarm_date + --hours`), the `lat`/`lon` anchor (an interior point of the
-  ignition polygon, so it is always inside the reference perimeter), and a
-  `realdata` block with `fire_id`, steps, times, and cell counts.
+  ignition polygon), and a `realdata` block with `fire_id`, steps, times, and
+  cell counts. With `--reference-source calfire`, `reference_source` is
+  `"CAL FIRE FRAP"` and a `calfire` block carries the FRAP metadata.
 
 `samples.csv` `t_input`/`t_label` are fire-local wall clock; `--row-timezone`
 (or a timezonefinder lookup on the fire centroid) converts them to UTC.
@@ -141,7 +143,9 @@ python tools/realdata_ignition.py --real-data <v5 root> \
 | `--fire-id` | *(none)* | exact `fire_id`, e.g. `V5_2025_2025_187` |
 | `--inc` | *(none)* | tiebreak by incident number; only the trailing six digits are compared |
 | `--start-step` | *(required)* | frame index whose observed burn becomes the ignition |
-| `--hours` | last frame | reference lead, a positive multiple of 12 (`start_step + hours/12` must exist) |
+| `--hours` | last frame | v5 end-frame lead, a positive multiple of 12 (`start_step + hours/12` must exist) |
+| `--reference-source` | `realdata` | `reference_perimeter` source: `realdata` (v5 end frame) or `calfire` (CAL FIRE FRAP final perimeter; network) |
+| `--calfire-index` | *(none)* | 0-based FRAP candidate when the CAL FIRE reference matches multiple records |
 | `--row-timezone` | timezonefinder | IANA zone of the `samples.csv` clock; pass `UTC` if a product ever stores UTC |
 | `--lat`, `--lon` | polygon interior point | anchor override (give both); never changes the polygon |
 | `--crs` | `EPSG:4326` | output CRS, same WKT1_GDAL `.prj` behavior as `calfire_ignition.py` |
