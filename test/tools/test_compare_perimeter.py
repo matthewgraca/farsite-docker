@@ -1,8 +1,9 @@
 """Offline tests for tools/compare_perimeter.py.
 
 Covers shapefile loading (polygon vs closed-ring polyline, holes, multipart),
-the elapsed-field final-perimeter selection (+ union-all fallback), the metric
-CRS rule (sim CRS, UTM derivation for geographic sims), and the IoU metric.
+the all-records final-perimeter union (+ elapsed metadata and barrier
+exclusion), the metric CRS rule (sim CRS, UTM derivation for geographic sims),
+and the IoU metric.
 No network and no fixtures: pyshp writes the synthetic shapefiles into
 tmp_path, mirroring test_runroot_to_atm.py.
 """
@@ -13,9 +14,11 @@ import pyproj
 import pytest
 import shapefile
 from shapely.geometry import Point, Polygon
+from shapely.ops import unary_union
 
-from compare_perimeter import (compare, compute, load_ignition, load_polygons,
-                               main, plot_overlay, select_final_perimeters)
+from compare_perimeter import (compare, compute, load_final_perimeters,
+                               load_ignition, load_polygons, main,
+                               plot_overlay)
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -87,33 +90,46 @@ def test_geographic_sim_crs_derives_utm(tmp_path):
     assert result["metric_crs"] == 32611
 
 
-def test_select_final_perimeters_uses_max_elapsed(tmp_path):
+def test_load_final_perimeters_unions_all_records(tmp_path):
     path = write(tmp_path / "sim" / "x_Perimeters.shp", shapefile.POLYLINE,
                  pyproj.CRS.from_epsg(32611), sim_fields(),
-                 [[close([(0, 0), (20, 0), (20, 20), (0, 20)])],
-                  [close([(0, 0), (10, 0), (10, 10), (0, 10)])],
-                  [close([(0, 0), (30, 0), (30, 30), (0, 30)])]],
-                 [("p", 1, 1, 1, 60), ("p", 1, 1, 1, 60), ("p", 1, 1, 1, 4800)])
-    geoms, meta = select_final_perimeters(path)
+                 [[close([(0, 0), (10, 0), (10, 10), (0, 10)])],
+                  [close([(20, 0), (30, 0), (30, 10), (20, 10)])],
+                  [close([(0, 20), (10, 20), (10, 30), (0, 30)])]],
+                 [("p", 1, 1, 1, 60), ("p", 1, 1, 1, 60),
+                  ("p", 1, 1, 1, 4800)])
+    geoms, meta = load_final_perimeters(path)
     assert meta["field"] == "Elapsed_Mi"     # original casing is preserved
     assert meta["records"] == 3
     assert meta["elapsed"] == 4800
-    assert len(geoms) == 1                       # only the max-elapsed record
-    assert geoms[0].area == pytest.approx(900.0)
+    assert len(geoms) == 3
+    assert unary_union(geoms).area == pytest.approx(300.0)
 
 
-def test_select_fallback_all_when_no_elapsed_field(tmp_path):
+def test_load_final_perimeters_without_elapsed_field(tmp_path):
     fields = [("Fire_Type", "C", 40, 0), ("Month", "N", 4, 0),
               ("Day", "N", 4, 0), ("Hour", "N", 4, 0)]     # no *elapsed*/time
     rings = [[close([(0, 0), (20, 0), (20, 20), (0, 20)])],
              [close([(0, 0), (10, 0), (10, 10), (0, 10)])]]
     path = write(tmp_path / "sim" / "x_Perimeters.shp", shapefile.POLYLINE,
                  pyproj.CRS.from_epsg(32611), fields, rings,
-                 [("p", 1, 1, 1), ("p", 1, 1, 1)])
-    geoms, meta = select_final_perimeters(path)
+                 [("Expanding Fire", 1, 1, 1), ("Enclave Fire", 1, 1, 1)])
+    geoms, meta = load_final_perimeters(path)
     assert meta["field"] is None
     assert meta["elapsed"] is None
-    assert len(geoms) == 2                       # both records kept
+    assert len(geoms) == 2                       # all records kept
+
+
+def test_load_final_perimeters_excludes_barriers(tmp_path):
+    rings = [[close([(0, 0), (10, 0), (10, 10), (0, 10)])],
+             [close([(20, 0), (30, 0), (30, 10), (20, 10)])]]
+    path = write(tmp_path / "sim" / "x_Perimeters.shp", shapefile.POLYLINE,
+                 pyproj.CRS.from_epsg(32611), sim_fields(), rings,
+                 [("Expanding Fire", 1, 1, 1, 60),
+                  ("Barrier", 1, 1, 1, 60)])
+    geoms, _ = load_final_perimeters(path)
+    assert len(geoms) == 1
+    assert geoms[0].area == pytest.approx(100.0)
 
 
 def test_polygon_vs_polyline_rings_equal_area(tmp_path):

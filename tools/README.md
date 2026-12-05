@@ -543,12 +543,13 @@ it auto-reads `<run>/ignition.shp`, or use `--ignition <shp>`. A point seed
 frame) is a magenta outline. Both are reprojected into the plot frame with the
 footprints.
 
-**Final-perimeter selection.** FARSITE's `_Perimeters.shp` holds one record per
-growth timestep; the final footprint is the record(s) with the max elapsed
-field (`Elapsed_Mi`/`Elapsed_Minutes`/`*elapsed*`, else any `time`/`simtime`
-field). With no such field all records are kept — growth is monotonic, so
-union-all equals the final state (the printed `elapsed_field` reports which
-path ran).
+**Final-perimeter reconstruction.** FARSITE's `_Perimeters.shp` is a time
+series of fire-front rings: each timestep contributes records for the active
+fronts, not one cumulative final polygon. `compare_perimeter.py` unions every
+non-barrier record, which recovers the full burned footprint; selecting only
+the max elapsed field (`Elapsed_Mi`/`Elapsed_Minutes`/`*elapsed*`) drops earlier
+fronts and under-reports the area. The printed `elapsed_field`/`elapsed_minutes`
+report the last timestamp for context, not a selection filter.
 
 **Metric CRS.** Areas are computed in the simulated shapefile's own CRS (the
 reference is reprojected into it) — FARSITE's landscape CRS, e.g. EPSG:32611

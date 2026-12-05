@@ -6,10 +6,11 @@ overlay PNG on an XYZ basemap.
 Data contract (outputs derive from the command-file base name, per tools/
 README): <run>/reference_perimeter.shp is the real final footprint written by
 calfire_ignition.py; <run>/farsite-out/<slug>_Perimeters.shp is FARSITE's
-output, one record per growth timestep. The FINAL perimeter is the record
-with the max elapsed field (Elapsed_Mi / Elapsed_Minutes / *elapsed*); with no
-such field every record is kept (fire growth is monotonic, so union-all == the
-final footprint).
+time series of fire-front rings. Each timestep contributes records for the
+active fronts, not one cumulative polygon, so the final footprint is the union
+of every non-barrier record. Selecting only the max elapsed field
+(Elapsed_Mi / Elapsed_Minutes / *elapsed*) would drop earlier fronts and
+under-report the burned area.
 
 Areas/metrics are computed in the simulated shapefile's own projected CRS -
 the reference is reprojected into it - because local projected CRS give
@@ -139,34 +140,32 @@ def load_polygons(shp_path, record_indices=None):
     return polys, crs
 
 
-def select_final_perimeters(shp_path):
-    """(list[Polygon], meta) - the FINAL simulated footprint's polygons.
+def load_final_perimeters(shp_path):
+    """(list[Polygon], meta) - every non-barrier FARSITE perimeter record.
 
-    FARSITE writes one record per growth timestep; the record(s) carrying the
-    max elapsed field ARE the final perimeter. The elapsed field is matched
-    case-insensitively against Elapsed_Mi/Elapsed_Minutes/elapsed/time/simtime
-    (first exact hit), else any name starting with 'elapsed'. With no usable
-    elapsed field every record is kept - growth is monotonic, so union-all ==
-    the final state. meta = {"field", "records", "elapsed"} (elapsed null when
-    no field or no parseable values).
+    FARSITE's `_Perimeters.shp` is a time series of fire-front rings: each
+    timestep contributes records for the active fronts, not one cumulative
+    final polygon. The final burned footprint is therefore the union of all
+    non-barrier records; taking only the max-elapsed records loses earlier
+    fronts (Palisades: ~3.8k ha vs ~9.0k ha).
+
+    The elapsed field is still reported for context, matched case-insensitively
+    against Elapsed_Mi/Elapsed_Minutes/elapsed/time/simtime (first exact hit),
+    else any name starting with 'elapsed'. meta = {"field", "records",
+    "elapsed"} (elapsed null when no field or no parseable values).
     """
     reader = shapefile.Reader(str(shp_path))
-    names = {f[0].strip().lower() for f in reader.fields
-             if f[0] != "DeletionFlag"}
-    lowered = [f[0].strip().lower() for f in reader.fields]  # + DeletionFlag
-    field_low = next((c for c in _ELAPSED_NAMES if c in names), None)
+    fields = [f[0].strip() for f in reader.fields if f[0] != "DeletionFlag"]
+    lowered = [f.lower() for f in fields]
+    field_low = next((c for c in _ELAPSED_NAMES if c in lowered), None)
     if field_low is None:
-        field_low = next((n for n in names if n.startswith("elapsed")), None)
+        field_low = next((n for n in lowered if n.startswith("elapsed")), None)
     # report the field's original casing (e.g. "Elapsed_Mi", not "elapsed_mi")
-    field = next((f[0].strip() for f in reader.fields
-                  if f[0] != "DeletionFlag"
-                  and f[0].strip().lower() == field_low), field_low)
+    field = fields[lowered.index(field_low)] if field_low else None
     recs = reader.records()
-    meta = {"field": field if field_low else None, "records": len(recs),
-            "elapsed": None}
-    keep = None
+    meta = {"field": field, "records": len(recs), "elapsed": None}
     if field_low is not None:
-        idx = lowered.index(field_low) - 1  # records() skips DeletionFlag
+        idx = lowered.index(field_low)
         vals = []
         for r in recs:
             try:
@@ -176,7 +175,11 @@ def select_final_perimeters(shp_path):
         good = [v for v in vals if not math.isnan(v)]
         if good:
             meta["elapsed"] = float(max(good))
-            keep = [i for i, v in enumerate(vals) if v == meta["elapsed"]]
+
+    type_idx = lowered.index("fire_type") if "fire_type" in lowered else None
+    keep = [i for i, r in enumerate(recs)
+            if type_idx is None
+            or str(r[type_idx]).strip().lower() != "barrier"]
     geoms, _ = load_polygons(shp_path, record_indices=keep)
     return geoms, meta
 
@@ -233,7 +236,7 @@ def metric_crs_for(sim_crs, sim_geoms):
 def footprints(shp_path):
     """{'crs', 'geoms', 'meta'} for one perimeter shapefile."""
     crs = read_shapefile_crs(shp_path)
-    geoms, meta = select_final_perimeters(shp_path)
+    geoms, meta = load_final_perimeters(shp_path)
     return {"crs": crs, "geoms": geoms, "meta": meta}
 
 
