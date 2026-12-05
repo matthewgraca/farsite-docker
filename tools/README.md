@@ -511,7 +511,7 @@ derived from it and both outputs land in `RUN_DIR/results/`:
 
 ```
 python tools/compare_perimeter.py FireBehaviorModels\Validation\Corral2024
-  # writes <run>/results/result.json  (+ overlay.png, magenta ignition star)
+  # writes <run>/results/result.json  (+ overlay.png, magenta ignition marker)
 ```
 
 or with explicit control:
@@ -533,10 +533,11 @@ the lower-cased fire name with spaces → `-`). With a RUN_DIR, `--plot` and
 comma-list (valid: `iou`); `--json` dumps the machine-readable `compare()`
 dict; `--plot` writes the overlay PNG.
 
-`--plot` marks the FARSITE **ignition seed** as a magenta star: under
-`--run-dir` it auto-reads `<run>/ignition.shp` (the post-preflight seed FARSITE
-actually ignited from — the point is reprojected into the plot frame with the
-footprints), or point `--ignition <shp>` at one explicitly.
+`--plot` draws the FARSITE **ignition artifact** in magenta: under `--run-dir`
+it auto-reads `<run>/ignition.shp`, or use `--ignition <shp>`. A point seed
+(CalFire) is a magenta star; a polygon seed (the real-data observed start
+frame) is a magenta outline. Both are reprojected into the plot frame with the
+footprints.
 
 **Final-perimeter selection.** FARSITE's `_Perimeters.shp` holds one record per
 growth timestep; the final footprint is the record(s) with the max elapsed

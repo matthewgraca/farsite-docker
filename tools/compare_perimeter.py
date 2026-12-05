@@ -20,7 +20,10 @@ providers are tried in order (imagery -> osm) with tile failures falling
 through to a plain projected frame. Axis ticks are relabeled to WGS84
 lon/lat degrees via the closed-form inverse Web Mercator (the underlying
 axes stay 3857 meters). FARSITE perimeters arrive as closed-ring
-POLYLINE (SHPT 3/13) or POLYGON (5/15) records; both are accepted.
+POLYLINE (SHPT 3/13) or POLYGON (5/15) records; both are accepted. The
+ignition artifact may be a CalFire point seed or the real-data observed
+start-frame polygon; load_ignition() detects which and the overlay draws a
+star or a magenta outline accordingly.
 
 New metrics slot into METRICS and new visualizations into plot_overlay();
 this change ships IoU + the overlay only.
@@ -178,23 +181,31 @@ def select_final_perimeters(shp_path):
     return geoms, meta
 
 
-def load_ignition_point(shp_path):
-    """The single-point FARSITE ignition seed (the file FARSITE ignites from).
+def load_ignition(shp_path):
+    """The FARSITE ignition artifact as a shapely geometry + its CRS.
 
-    Returns (shapely.geometry.Point, pyproj.CRS); the .prj companion is
-    required, same as the perimeter readers. This is the post-pipeline seed -
-    if the burnability preflight nudged it, this reflects the coordinate
-    FARSITE actually ignited at.
+    CalFire runs seed a single point; the real-data flow writes the observed
+    start frame as a multipart polygon. Both are valid FARSITE ignition
+    inputs, so detect the shapefile type and return a Point or a
+    Polygon/MultiPolygon. The .prj companion is required, same as the
+    perimeter readers. For a point seed this is the post-pipeline coordinate -
+    if the burnability preflight nudged it, it reflects the coordinate FARSITE
+    actually ignited at.
     """
     reader = shapefile.Reader(str(shp_path))
     if reader.numRecords == 0:
         die(f"ignition shapefile has no records: {shp_path}")
     shp = reader.shape(0)
-    if shp.shapeType not in (1, 11):       # POINT, POINTZ
-        die(f"expected a point ignition shapefile, got SHPT {shp.shapeType} "
-            f"for {shp_path}")
-    x, y = shp.points[0]
-    return Point(x, y), read_shapefile_crs(shp_path)
+    if shp.shapeType in (1, 11, 21, 31):   # POINT, POINTZ/M/ZM
+        x, y = shp.points[0]
+        return Point(x, y), read_shapefile_crs(shp_path)
+    if shp.shapeType in _RING_SHPTYPES:    # POLYGON/POLYLINE rings (+Z)
+        polys, crs = load_polygons(shp_path)
+        if not polys:
+            die(f"ignition shapefile has no polygon rings: {shp_path}")
+        return unary_union(polys), crs
+    die(f"unsupported ignition shapefile type SHPT {shp.shapeType} for "
+        f"{shp_path} (expected POINT or POLYGON)")
 
 
 # ---------------------------------------------------------------------------
@@ -361,8 +372,9 @@ def plot_overlay(result, pair, basemap, out_path, title, ignition=None):
     pair = (reference_union_geom, simulated_union_geom) in EPSG:3857, so the
     axis is 3857-native and mosaicked tiles need no reprojection. basemap is a
     (mosaic, extent) as returned by fetch_basemap(), or None for a plain frame.
-    ignition, when given, is the seed point in EPSG:3857 drawn as a star.
-    matplotlib is imported lazily here (tools convention).
+    ignition, when given, is in EPSG:3857: a Point seed is drawn as a star; a
+    Polygon/MultiPolygon (real-data observed start frame) as a magenta
+    outline. matplotlib is imported lazily here (tools convention).
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -431,11 +443,18 @@ def plot_overlay(result, pair, basemap, out_path, title, ignition=None):
         Patch(facecolor="cyan", edgecolor="black", alpha=0.5, label="FARSITE"),
     ]
     if ignition is not None:
-        ax.plot(ignition.x - ox, ignition.y - oy, marker="*", markersize=18,
-                color="magenta", markeredgecolor="black", zorder=4)
-        legend_handles.append(Line2D([0], [0], marker="*", ls="none",
-                                     color="magenta", mec="black", ms=16,
-                                     label="Ignition point"))
+        if ignition.geom_type == "Point":
+            ax.plot(ignition.x - ox, ignition.y - oy, marker="*", markersize=18,
+                    color="magenta", markeredgecolor="black", zorder=4)
+            legend_handles.append(Line2D([0], [0], marker="*", ls="none",
+                                         color="magenta", mec="black", ms=16,
+                                         label="Ignition point"))
+        else:
+            draw(ax, ignition, ox, oy, facecolor="none", edgecolor="magenta",
+                 linewidth=2.0, zorder=4)
+            legend_handles.append(Patch(facecolor="none", edgecolor="magenta",
+                                        linewidth=2.0,
+                                        label="Observed ignition polygon"))
     ax.legend(handles=legend_handles, loc="best", framealpha=0.9)
     ax.set_title(title)
     fig.savefig(out_path, dpi=110, bbox_inches="tight")
@@ -468,8 +487,8 @@ def build_parser():
                    help="simulated (FARSITE) perimeter shapefile "
                         "(requires --reference)")
     p.add_argument("--ignition", metavar="SHP", default=None,
-                   help="ignition point shapefile to star on the overlay "
-                        "(default <run-dir>/ignition.shp)")
+                   help="ignition point or polygon shapefile to draw on the "
+                        "overlay (default <run-dir>/ignition.shp)")
     p.add_argument("--metric", default="iou",
                    help="comma-list of metrics to print (valid: "
                         f"{'/'.join(METRICS)})")
@@ -585,12 +604,12 @@ def main(argv=None):
         print(f"json: {args.json}")
 
     if args.plot:
-        ign_pt = None
+        ign_geom = None
         if ign_path is not None and ign_path.is_file():
-            ign_pt, ign_crs = load_ignition_point(ign_path)
-            ign_pt = to_crs([ign_pt], ign_crs,
-                            pyproj.CRS.from_epsg(3857))[0]
-            print(f"ignition: {ign_path}")
+            ign_geom, ign_crs = load_ignition(ign_path)
+            ign_geom = to_crs([ign_geom], ign_crs,
+                              pyproj.CRS.from_epsg(3857))[0]
+            print(f"ignition: {ign_path} ({ign_geom.geom_type.lower()})")
         else:
             print("ignition: none ("
                   + ("no ignition.shp in run dir" if args.run_dir
@@ -609,7 +628,7 @@ def main(argv=None):
                          else [args.basemap])
             basemap = fetch_basemap(providers, bounds, zoom, args.max_tiles)
         title = f"{fire_name} — IoU = {result['iou']:.3f}"
-        plot_overlay(result, pair, basemap, args.plot, title, ignition=ign_pt)
+        plot_overlay(result, pair, basemap, args.plot, title, ignition=ign_geom)
         if basemap is None:
             if args.basemap == "none":
                 print("basemap: none (--basemap none)")

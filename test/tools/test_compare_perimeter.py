@@ -14,9 +14,8 @@ import pytest
 import shapefile
 from shapely.geometry import Point, Polygon
 
-from compare_perimeter import (compare, compute, load_ignition_point,
-                               load_polygons, main, plot_overlay,
-                               select_final_perimeters)
+from compare_perimeter import (compare, compute, load_ignition, load_polygons,
+                               main, plot_overlay, select_final_perimeters)
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -158,10 +157,21 @@ def _write_point(base_path, crs, x, y):
 def test_load_ignition_point(tmp_path):
     crs = pyproj.CRS.from_epsg(32611)
     p = _write_point(tmp_path / "ignition.shp", crs, 353000.0, 3772000.0)
-    pt, got = load_ignition_point(p)
+    pt, got = load_ignition(p)
     assert isinstance(pt, Point)
     assert pt.coords[0] == pytest.approx((353000.0, 3772000.0))
     assert got.to_epsg() == 32611
+
+
+def test_load_ignition_polygon(tmp_path):
+    crs = pyproj.CRS.from_epsg(5070)
+    ring = close([(0, 0), (40, 0), (40, 30), (0, 30)])
+    p = write(tmp_path / "ignition.shp", shapefile.POLYGON, crs,
+              [("N", "C", 20, 0)], [[ring]], [("x",)])
+    geom, got = load_ignition(p)
+    assert geom.geom_type in ("Polygon", "MultiPolygon")
+    assert geom.area == pytest.approx(1200.0)
+    assert got.to_epsg() == 5070
 
 
 def test_plot_overlay_with_ignition_marker(tmp_path):
@@ -170,6 +180,17 @@ def test_plot_overlay_with_ignition_marker(tmp_path):
     out = tmp_path / "overlay.png"
     plot_overlay({"iou": 0.25}, (ref, sim), None, out,
                  "PALISADES — IoU = 0.250", ignition=Point(5, 5))
+    assert out.is_file()
+    assert out.stat().st_size > 0
+
+
+def test_plot_overlay_with_ignition_polygon(tmp_path):
+    ref = Polygon([(0, 0), (10, 0), (10, 10), (0, 10)])
+    sim = Polygon([(2, 2), (12, 2), (12, 12), (2, 12)])
+    ign = Polygon([(4, 4), (6, 4), (6, 6), (4, 6)])
+    out = tmp_path / "overlay.png"
+    plot_overlay({"iou": 0.25}, (ref, sim), None, out,
+                 "PALISADES — IoU = 0.250", ignition=ign)
     assert out.is_file()
     assert out.stat().st_size > 0
 
@@ -186,6 +207,10 @@ def _build_run_dir(tmp_path):
           pyproj.CRS.from_epsg(5070), [("N", "C", 20, 0)],
           [[[(5000, 5000), (95000, 5000), (95000, 195000), (5000, 195000),
              (5000, 5000)]]], [("x",)])
+    write(run / "ignition.shp", shapefile.POLYGON, pyproj.CRS.from_epsg(5070),
+          [("N", "C", 20, 0)],
+          [[[(10000, 10000), (20000, 10000), (20000, 20000), (10000, 20000),
+             (10000, 10000)]]], [("x",)])
     (run / "fire.json").write_text(
         '{"name": "Corral", "year": 2024, "lat": 37.6, "lon": -121.4}')
     return run, ref
